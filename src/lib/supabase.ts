@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import { registerPlugin } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import type { UserProfile } from '../types';
+import { validateIndianMobile } from './validation';
 
 interface RailQuickAuthPluginInterface {
   getGoogleIdToken(options: { clientId: string; nonce?: string }): Promise<{
@@ -22,6 +23,7 @@ interface RailQuickAuthPluginInterface {
   openWhatsApp(options: { phone: string; text?: string }): Promise<void>;
   openExternalUrl(options: { url: string }): Promise<void>;
   shareContent(options: { title?: string; text: string }): Promise<void>;
+  startSpeechRecognition(): Promise<{ success: boolean; text?: string }>;
   nativeHttpFetch(options: {
     url: string;
     method?: string;
@@ -40,6 +42,18 @@ const supabaseAnonKey =
 const googleClientId =
   import.meta.env.VITE_GOOGLE_CLIENT_ID ||
   '825968192991-bv5ive88pkci5k5angtcirf46403dgvr.apps.googleusercontent.com';
+
+export async function getAuthHeaders(extra: Record<string, string> = {}): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { ...extra };
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {}
+  return headers;
+}
 
 export function isCapacitorNative(): boolean {
   return typeof window !== 'undefined' && Boolean((window as any).Capacitor?.isNativePlatform?.());
@@ -98,6 +112,16 @@ export function openExternalDirect(url: string) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+export async function nativeSpeechRecognition(): Promise<string | null> {
+  if (!isCapacitorNative()) return null;
+  try {
+    const res = await RailQuickAuth.startSpeechRecognition();
+    return res?.success && res.text ? res.text.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function nativeHttpFetch(
   url: string,
   options: { method?: string; headers?: Record<string, string>; body?: string } = {}
@@ -110,30 +134,61 @@ export async function nativeHttpFetch(
   });
 }
 
-export async function shareContentNative(options: { title?: string; text: string }) {
+function copyTextFallback(text: string): boolean {
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(options.text).catch(() => {});
+      navigator.clipboard.writeText(text).catch(() => {});
+      return true;
     }
   } catch {}
+  if (typeof document !== 'undefined') {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {}
+  }
+  return false;
+}
 
+export async function shareContentNative(options: { title?: string; text: string }) {
+  const title = options.title || 'RailQuick';
+  const text = options.text || '';
+
+  // 1. Android APK Genuine OS Share Sheet (Intent.createChooser)
   if (isCapacitorNative()) {
     try {
-      await RailQuickAuth.shareContent({ title: options.title || 'RailQuick Live Train Status', text: options.text });
-      return { copied: true, shared: true };
+      await RailQuickAuth.shareContent({ title, text });
+      return { copied: false, shared: true };
     } catch {}
   }
 
+  // 2. Phone / System Browser Native Share Sheet (synchronous within user tap gesture)
   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    const shareUrl =
+      typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)
+        ? window.location.origin
+        : undefined;
     try {
-      await navigator.share({
-        title: options.title || 'RailQuick Live Train Status',
-        text: options.text,
-      });
-      return { copied: true, shared: true };
-    } catch {}
+      await navigator.share(shareUrl ? { title, text, url: shareUrl } : { title, text });
+      return { copied: false, shared: true };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { copied: false, shared: false };
+      }
+    }
   }
-  return { copied: true, shared: false };
+
+  // 3. Silent clipboard copy on unsupported desktop browsers (never show a custom fake share modal)
+  const copied = copyTextFallback(text);
+  return { copied, shared: false };
 }
 
 function generateOAuthNonce(): string {
@@ -318,7 +373,14 @@ export async function handleOAuthRedirectUrl(rawUrl: string): Promise<{ ok: bool
   return inFlightAuthExchange;
 }
 
+export function isValidUuid(val?: string | null): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    String(val || '').trim()
+  );
+}
+
 export async function syncUserProfileToSupabase(profile: UserProfile) {
+  if (!isValidUuid(profile?.id)) return;
   try {
     await supabase.from('profiles').upsert(
       {
@@ -335,64 +397,170 @@ export async function syncUserProfileToSupabase(profile: UserProfile) {
   }
 }
 
-export async function fetchUserProfilePhone(userId: string): Promise<string | null> {
-  const localKey = `rq_phone_${userId}`;
+export async function fetchUserProfileDetails(userId: string): Promise<{
+  phone: string | null;
+  preferredName: string | null;
+  onboardingCompleted: boolean;
+  allowOrdering?: boolean;
+  vipPriority?: boolean;
+  customDeliveryFee?: number | null;
+  customMinOrder?: number | null;
+}> {
+  const localPhoneKey = `rq_phone_${userId}`;
+  const localNameKey = `rq_name_${userId}`;
+  const localOnboardKey = `rq_onboarded_${userId}`;
+
+  let phone: string | null = null;
+  let preferredName: string | null = null;
+  let onboardingCompleted = false;
+  let allowOrdering: boolean | undefined;
+  let vipPriority: boolean | undefined;
+  let customDeliveryFee: number | null | undefined;
+  let customMinOrder: number | null | undefined;
+
   try {
-    const { data, error } = await supabase
+    const cachedP = window.localStorage.getItem(localPhoneKey);
+    const cachedN = window.localStorage.getItem(localNameKey);
+    const cachedO = window.localStorage.getItem(localOnboardKey);
+    if (cachedP?.trim()) phone = cachedP.trim();
+    if (cachedN?.trim()) preferredName = cachedN.trim();
+    if (cachedO === '1') onboardingCompleted = true;
+  } catch {}
+
+  if (!isValidUuid(userId)) {
+    return { phone, preferredName, onboardingCompleted };
+  }
+
+  try {
+    let { data, error } = await supabase
       .from('profiles')
-      .select('phone')
+      .select(
+        'phone, preferred_name, full_name, onboarding_completed, allow_ordering, vip_priority, custom_delivery_fee, custom_min_order'
+      )
       .eq('id', userId)
       .maybeSingle();
-    if (!error && data?.phone && String(data.phone).trim()) {
-      const cleaned = String(data.phone).trim();
-      try {
-        window.localStorage.setItem(localKey, cleaned);
-      } catch {}
-      return cleaned;
+    if (error && /schema cache|column|allow_ordering|vip_priority|custom_delivery_fee/i.test(error.message || '')) {
+      const legacy = await supabase
+        .from('profiles')
+        .select('phone, preferred_name, full_name, onboarding_completed')
+        .eq('id', userId)
+        .maybeSingle();
+      data = legacy.data as any;
+      error = legacy.error;
+    }
+    if (!error && data) {
+      if (typeof (data as any).allow_ordering === 'boolean') {
+        allowOrdering = (data as any).allow_ordering;
+      }
+      if (typeof (data as any).vip_priority === 'boolean') {
+        vipPriority = (data as any).vip_priority;
+      }
+      if (typeof (data as any).custom_delivery_fee === 'number') {
+        customDeliveryFee = (data as any).custom_delivery_fee;
+      }
+      if (typeof (data as any).custom_min_order === 'number') {
+        customMinOrder = (data as any).custom_min_order;
+      }
+      if (data.phone && String(data.phone).trim()) {
+        phone = String(data.phone).trim();
+        try {
+          window.localStorage.setItem(localPhoneKey, phone);
+        } catch {}
+      }
+      const chosenName = (data as any).preferred_name || data.full_name;
+      if (chosenName && String(chosenName).trim()) {
+        preferredName = String(chosenName).trim();
+        try {
+          window.localStorage.setItem(localNameKey, preferredName);
+        } catch {}
+      }
+      if ((data as any).onboarding_completed || (phone && phone.replace(/\D/g, '').length >= 10 && preferredName)) {
+        onboardingCompleted = true;
+        try {
+          window.localStorage.setItem(localOnboardKey, '1');
+        } catch {}
+      }
     }
   } catch {}
-  try {
-    const cached = window.localStorage.getItem(localKey);
-    return cached && cached.trim() ? cached.trim() : null;
-  } catch {
-    return null;
-  }
+
+  return {
+    phone,
+    preferredName,
+    onboardingCompleted,
+    allowOrdering,
+    vipPriority,
+    customDeliveryFee,
+    customMinOrder,
+  };
+}
+
+export async function fetchUserProfilePhone(userId: string): Promise<string | null> {
+  const res = await fetchUserProfileDetails(userId);
+  return res.phone;
 }
 
 export async function saveUserProfilePhone(
   profile: UserProfile,
   phone: string
 ): Promise<{ ok: boolean; phone: string; error?: string }> {
-  const cleaned = phone.replace(/[^\d+]/g, '').trim();
-  const digits = cleaned.replace(/\D/g, '');
-  if (digits.length < 10) {
-    return { ok: false, phone: '', error: 'Please enter a valid 10-digit mobile number.' };
+  const phoneCheck = validateIndianMobile(phone);
+  if (!phoneCheck.ok) {
+    return {
+      ok: false,
+      phone: '',
+      error: phoneCheck.error || 'Please enter a valid 10-digit Indian mobile number.',
+    };
   }
-  const normalized =
-    digits.length === 10
-      ? `+91 ${digits}`
-      : digits.length === 12 && digits.startsWith('91')
-        ? `+91 ${digits.slice(2)}`
-        : cleaned;
+  const normalized = phoneCheck.normalized;
 
   const localKey = `rq_phone_${profile.id}`;
   try {
     window.localStorage.setItem(localKey, normalized);
+    window.localStorage.setItem(`rq_onboarded_${profile.id}`, '1');
   } catch {}
 
+  if (!isValidUuid(profile.id)) {
+    return { ok: true, phone: normalized };
+  }
+
   try {
-    const { error } = await supabase.from('profiles').upsert(
+    let { error } = await supabase.from('profiles').upsert(
       {
         id: profile.id,
         email: profile.email,
         full_name: profile.fullName,
+        preferred_name: profile.preferredName || profile.fullName,
         avatar_url: profile.avatarUrl,
         phone: normalized,
+        onboarding_completed: true,
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'id' }
     );
-    supabase.auth.updateUser({ data: { phone: normalized } }).catch(() => {});
+    // Graceful schema-cache fallback if older profiles columns don't include onboarding_completed / preferred_name yet
+    if (error && /schema cache|column|preferred_name|onboarding_completed/i.test(error.message || '')) {
+      const legacyRes = await supabase.from('profiles').upsert(
+        {
+          id: profile.id,
+          email: profile.email,
+          full_name: profile.preferredName || profile.fullName,
+          avatar_url: profile.avatarUrl,
+          phone: normalized,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      );
+      error = legacyRes.error;
+    }
+    supabase.auth
+      .updateUser({
+        data: {
+          phone: normalized,
+          display_name: profile.preferredName || profile.fullName,
+          onboarding_completed: true,
+        },
+      })
+      .catch(() => {});
     if (error) {
       return { ok: false, phone: normalized, error: error.message };
     }
@@ -411,19 +579,35 @@ export async function saveUserProfileName(
   try {
     window.localStorage.setItem(`rq_name_${profile.id}`, cleaned);
   } catch {}
+  if (!isValidUuid(profile.id)) {
+    return { ok: true, name: cleaned };
+  }
   try {
     // display_name is ours; Google re-sync never overwrites it (unlike full_name)
     supabase.auth.updateUser({ data: { display_name: cleaned } }).catch(() => {});
-    const { error } = await supabase.from('profiles').upsert(
+    let { error } = await supabase.from('profiles').upsert(
       {
         id: profile.id,
         email: profile.email,
         full_name: cleaned,
+        preferred_name: cleaned,
         avatar_url: profile.avatarUrl,
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'id' }
     );
+    if (error && /schema cache|column|preferred_name/i.test(error.message || '')) {
+      await supabase.from('profiles').upsert(
+        {
+          id: profile.id,
+          email: profile.email,
+          full_name: cleaned,
+          avatar_url: profile.avatarUrl,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      );
+    }
     if (error) return { ok: true, name: cleaned };
   } catch {}
   return { ok: true, name: cleaned };
@@ -434,20 +618,29 @@ export function extractUserProfile(user: any): UserProfile | null {
   const meta = user.user_metadata || {};
   let cachedPhone: string | null = null;
   let cachedName: string | null = null;
+  let cachedOnboarded = false;
   try {
     cachedPhone = window.localStorage.getItem(`rq_phone_${user.id}`);
     cachedName = window.localStorage.getItem(`rq_name_${user.id}`);
+    cachedOnboarded = window.localStorage.getItem(`rq_onboarded_${user.id}`) === '1';
   } catch {}
+  const resolvedName =
+    meta.display_name ||
+    cachedName ||
+    meta.full_name ||
+    meta.name ||
+    (user.email ? user.email.split('@')[0] : 'RailQuick Passenger');
+  const resolvedPhone = meta.phone || cachedPhone || null;
   return {
     id: user.id,
     email: user.email || '',
-    fullName:
-      meta.display_name ||
-      cachedName ||
-      meta.full_name ||
-      meta.name ||
-      (user.email ? user.email.split('@')[0] : 'RailQuick Passenger'),
+    fullName: resolvedName,
+    preferredName: meta.display_name || cachedName || null,
     avatarUrl: meta.avatar_url || meta.picture || null,
-    phone: meta.phone || cachedPhone || null,
+    phone: resolvedPhone,
+    onboardingCompleted:
+      cachedOnboarded ||
+      Boolean(meta.onboarding_completed) ||
+      Boolean((meta.display_name || cachedName) && resolvedPhone && resolvedPhone.replace(/\D/g, '').length >= 10),
   };
 }

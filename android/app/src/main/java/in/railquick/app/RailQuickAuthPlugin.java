@@ -4,7 +4,10 @@ import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.CancellationSignal;
+import android.speech.RecognizerIntent;
+import androidx.activity.result.ActivityResult;
 import androidx.browser.customtabs.CustomTabsIntent;
+import com.getcapacitor.annotation.ActivityCallback;
 import androidx.core.content.ContextCompat;
 import androidx.credentials.Credential;
 import androidx.credentials.CredentialManager;
@@ -260,15 +263,16 @@ public class RailQuickAuthPlugin extends Plugin {
             call.resolve();
             return;
         }
-        try {
-            Intent sendIntent = new Intent(Intent.ACTION_SEND);
-            sendIntent.setType("text/plain");
-            sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
-            sendIntent.putExtra(Intent.EXTRA_TEXT, text);
-            Intent chooser = Intent.createChooser(sendIntent, title);
-            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            activity.startActivity(chooser);
-        } catch (Exception ignored) {}
+        activity.runOnUiThread(() -> {
+            try {
+                Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                sendIntent.setType("text/plain");
+                sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+                sendIntent.putExtra(Intent.EXTRA_TEXT, text);
+                Intent chooser = Intent.createChooser(sendIntent, title);
+                activity.startActivity(chooser);
+            } catch (Exception ignored) {}
+        });
         call.resolve();
     }
 
@@ -338,5 +342,45 @@ public class RailQuickAuthPlugin extends Plugin {
                 if (conn != null) conn.disconnect();
             }
         });
+    }
+
+    @PluginMethod
+    public void startSpeechRecognition(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            JSObject res = new JSObject();
+            res.put("success", false);
+            call.resolve(res);
+            return;
+        }
+        try {
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN");
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak item to search...");
+            startActivityForResult(call, intent, "onSpeechRecognitionResult");
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("success", false);
+            call.resolve(res);
+        }
+    }
+
+    @ActivityCallback
+    private void onSpeechRecognitionResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject res = new JSObject();
+        if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
+            java.util.ArrayList<String> matches =
+                    result.getData().getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (matches != null && !matches.isEmpty() && matches.get(0) != null) {
+                res.put("success", true);
+                res.put("text", matches.get(0).trim());
+                call.resolve(res);
+                return;
+            }
+        }
+        res.put("success", false);
+        call.resolve(res);
     }
 }

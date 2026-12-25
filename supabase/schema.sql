@@ -1,15 +1,16 @@
 -- ============================================================================
--- RailQuick Complete Supabase SQL Schema (Auth, Live Config, Products, Orders)
--- Run this entire script inside your Supabase SQL Editor.
+-- RailQuick Complete Supabase SQL Schema (A-to-Z Store, Tracking, Auth, Orders)
+-- Idempotent & Migration-Safe: Run this entire script inside Supabase SQL Editor.
 -- ============================================================================
 
 create extension if not exists "pgcrypto";
 
--- 1. User Profiles (synced with Google OAuth)
+-- 1. User Profiles (Google OAuth + One-Time Onboarding + Callable Mobile Number)
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   email text,
   full_name text,
+  preferred_name text,
   avatar_url text,
   phone text,
   last_pnr text,
@@ -17,11 +18,38 @@ create table if not exists public.profiles (
   last_train_name text,
   last_coach text,
   last_seat text,
+  last_location jsonb,
+  onboarding_completed boolean not null default false,
+  is_blocked boolean not null default false,
+  allow_ordering boolean not null default true,
+  vip_priority boolean not null default false,
+  custom_delivery_fee integer,
+  custom_min_order integer,
+  call_status text not null default 'not_called' check (call_status in ('not_called', 'called_confirmed', 'no_answer', 'callback_requested', 'converted')),
+  admin_notes text,
+  last_seen_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
+alter table public.profiles add column if not exists preferred_name text;
 alter table public.profiles add column if not exists phone text;
+alter table public.profiles add column if not exists last_pnr text;
+alter table public.profiles add column if not exists last_train_no text;
+alter table public.profiles add column if not exists last_train_name text;
+alter table public.profiles add column if not exists last_coach text;
+alter table public.profiles add column if not exists last_seat text;
+alter table public.profiles add column if not exists last_location jsonb;
+alter table public.profiles add column if not exists onboarding_completed boolean not null default false;
+alter table public.profiles add column if not exists is_blocked boolean not null default false;
+alter table public.profiles add column if not exists allow_ordering boolean not null default true;
+alter table public.profiles add column if not exists vip_priority boolean not null default false;
+alter table public.profiles add column if not exists custom_delivery_fee integer;
+alter table public.profiles add column if not exists custom_min_order integer;
+alter table public.profiles add column if not exists call_status text not null default 'not_called';
+alter table public.profiles add column if not exists admin_notes text;
+alter table public.profiles add column if not exists last_seen_at timestamptz not null default now();
+
 alter table public.profiles enable row level security;
 
 drop policy if exists "Users can view own profile" on public.profiles;
@@ -39,7 +67,7 @@ create policy "Users can update own profile"
   on public.profiles for update
   using (auth.uid() = id);
 
--- Trigger to auto-create profile when a user signs up via Google OAuth
+-- Preserve preferred_name & phone when Google OAuth logs in or refreshes token
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -55,8 +83,9 @@ begin
   )
   on conflict (id) do update set
     email = excluded.email,
-    full_name = coalesce(excluded.full_name, public.profiles.full_name),
+    full_name = coalesce(public.profiles.preferred_name, excluded.full_name, public.profiles.full_name),
     avatar_url = coalesce(excluded.avatar_url, public.profiles.avatar_url),
+    last_seen_at = now(),
     updated_at = now();
   return new;
 end;
@@ -67,7 +96,7 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
 
--- 2. Live App Config (change RailKit API key directly from Supabase Table Editor!)
+-- 2. Live App Config (RailKit Key & Support Links)
 create table if not exists public.app_config (
   key text primary key,
   value text not null,
@@ -77,40 +106,39 @@ create table if not exists public.app_config (
 
 alter table public.app_config enable row level security;
 
--- Public keys are readable; keep railkit_api_key readable only by service role / backend
 drop policy if exists "Public config readable" on public.app_config;
 create policy "Public config readable"
   on public.app_config for select
   using (key <> 'railkit_api_key');
 
--- RPC so signed-in Android APK users read live-updated railkit_api_key safely without exposing table directly
-create or replace function public.get_railkit_key()
-returns text
-language sql
-security definer set search_path = public
-as $$
-  select value from public.app_config where key = 'railkit_api_key' limit 1;
-$$;
-grant execute on function public.get_railkit_key() to authenticated, anon;
+drop function if exists public.get_railkit_key();
 
 insert into public.app_config (key, value, description) values
-  ('railkit_api_key', 'irctc_d1cd77b2ba6f9a1c644e9558888f8674f6aa2dfec8b07078', 'RailKit Enterprise API Key (editable live in Supabase)'),
+  ('railkit_api_key', 'REPLACE_WITH_RAILKIT_API_KEY', 'RailKit Enterprise API Key (server-side only)'),
+  ('groq_api_key', 'REPLACE_WITH_KEY', 'Optional Groq Whisper API key for ultra-fast Hinglish Voice-to-Text (whisper-large-v3-turbo)'),
+  ('gemini_api_key', 'REPLACE_WITH_KEY', 'Optional Google Gemini API key for multimodal Audio-to-Text fallback (gemini-2.5-flash)'),
+  ('openai_api_key', 'REPLACE_WITH_KEY', 'Optional OpenAI Speech-to-Text API key (gpt-4o-mini-transcribe / whisper-1)'),
   ('instagram_url', 'https://www.instagram.com/railquick/', 'Official RailQuick Instagram URL'),
   ('support_email', 'support@railquick.in', 'RailQuick customer support email'),
   ('support_phone', '+91 8882779769', 'RailQuick customer support helpline')
 on conflict (key) do nothing;
 
--- 3. Station Store Open/Close Status (toggle ANVT ON/OFF live from Supabase!)
+-- 3. Station Store Open/Close Status & Fee Rules (is_open = false -> Currently unavailable)
 create table if not exists public.store_settings (
   station_code text primary key,
   station_name text not null,
   is_open boolean not null default true,
-  closed_message text not null default 'Store was closed — Temporarily paused due to high order demand',
+  closed_message text not null default 'Due to high demand',
   open_hours text not null default '06:00 AM - 11:30 PM',
-  min_free_delivery integer not null default 199,
-  delivery_fee integer not null default 19,
+  min_free_delivery integer not null default 149,
+  delivery_fee integer not null default 20,
+  discounted_delivery_fee integer not null default 5,
+  handling_fee integer not null default 5,
   updated_at timestamptz not null default now()
 );
+
+alter table public.store_settings add column if not exists discounted_delivery_fee integer not null default 5;
+alter table public.store_settings add column if not exists handling_fee integer not null default 5;
 
 alter table public.store_settings enable row level security;
 
@@ -119,21 +147,31 @@ create policy "Anyone can read store settings"
   on public.store_settings for select
   using (true);
 
-insert into public.store_settings (station_code, station_name, is_open, closed_message, open_hours, min_free_delivery, delivery_fee) values
-  ('ANVT', 'Anand Vihar Terminal', true, 'The store was closed', '06:00 AM - 11:30 PM', 199, 19)
-on conflict (station_code) do nothing;
+insert into public.store_settings (station_code, station_name, is_open, closed_message, open_hours, min_free_delivery, delivery_fee, discounted_delivery_fee, handling_fee) values
+  ('ANVT', 'Anand Vihar Terminal', true, 'Due to high demand', '06:00 AM - 11:30 PM', 149, 20, 5, 5)
+on conflict (station_code) do update set
+  closed_message = case
+    when store_settings.closed_message ilike '%temporarily paused%' then 'Due to high demand'
+    else coalesce(nullif(store_settings.closed_message, ''), 'Due to high demand')
+  end,
+  min_free_delivery = 149,
+  delivery_fee = 20,
+  discounted_delivery_fee = 5,
+  handling_fee = 5;
 
--- 4. Product Categories (Essentials + RailQuick Cafe)
+-- 4. Product Categories
 create table if not exists public.categories (
   id text primary key,
   name text not null,
   icon_name text not null,
-  mode text not null default 'essentials' check (mode in ('essentials', 'cafe')),
+  mode text not null default 'essentials',
   sort_order integer not null default 0,
   is_active boolean not null default true
 );
 
 alter table public.categories add column if not exists mode text not null default 'essentials';
+alter table public.categories add column if not exists sort_order integer not null default 0;
+alter table public.categories add column if not exists is_active boolean not null default true;
 
 alter table public.categories enable row level security;
 
@@ -142,25 +180,25 @@ create policy "Anyone can read categories"
   on public.categories for select
   using (true);
 
+delete from public.categories where mode = 'cafe' or id like 'cafe-%';
+
 insert into public.categories (id, name, icon_name, mode, sort_order) values
-  ('water-drinks', 'Water & Drinks', 'Droplets', 'essentials', 1),
-  ('snacks', 'Snacks', 'Cookie', 'essentials', 2),
-  ('medicines', 'Medicines', 'Pill', 'essentials', 3),
-  ('electronics', 'Electronics', 'Headphones', 'essentials', 4),
-  ('hygiene-baby', 'Baby & Hygiene', 'Sparkles', 'essentials', 5),
-  ('cafe-hot-bites', 'Hot & Crispy', 'Flame', 'cafe', 6),
-  ('cafe-chai-coffee', 'Chai & Coffee', 'Coffee', 'cafe', 7),
-  ('cafe-sandwiches', 'Sandwiches & Puffs', 'Sandwich', 'cafe', 8),
-  ('cafe-desserts', 'Sweet Treats', 'CakeSlice', 'cafe', 9)
+  ('snacks', 'Snacks & Biscuits', 'Cookie', 'essentials', 1),
+  ('water-drinks', 'Water & Drinks', 'Droplets', 'essentials', 2),
+  ('medicines', 'OTC Medicines & ORS', 'Pill', 'essentials', 3),
+  ('hygiene-baby', 'Hygiene & Napkins', 'Sparkles', 'essentials', 4),
+  ('sweets-treats', 'Chocolates & Treats', 'Cookie', 'essentials', 5),
+  ('electronics', 'Travel Tech', 'Headphones', 'essentials', 6),
+  ('sleep-comfort', 'Sleep & Berth Care', 'Moon', 'essentials', 7)
 on conflict (id) do update set
   name = excluded.name,
   icon_name = excluded.icon_name,
-  mode = excluded.mode,
+  mode = 'essentials',
   sort_order = excluded.sort_order;
 
--- 5. Products Catalog (Essentials + RailQuick Cafe)
+-- 5. Products Catalog (100% Authoritative Stock, Pricing, Add & Remove)
 create table if not exists public.products (
-  id text primary key,
+  id text primary key default ('prod-' || substr(gen_random_uuid()::text, 1, 8)),
   category_id text not null references public.categories(id) on delete cascade,
   mode text not null default 'essentials' check (mode in ('essentials', 'cafe')),
   is_veg boolean not null default true,
@@ -183,6 +221,11 @@ create table if not exists public.products (
 
 alter table public.products add column if not exists mode text not null default 'essentials';
 alter table public.products add column if not exists is_veg boolean not null default true;
+alter table public.products add column if not exists in_stock boolean not null default true;
+alter table public.products add column if not exists is_featured boolean not null default false;
+alter table public.products alter column id set default ('prod-' || substr(gen_random_uuid()::text, 1, 8));
+
+delete from public.products where mode = 'cafe' or id like 'cafe-%';
 
 alter table public.products enable row level security;
 
@@ -200,7 +243,7 @@ insert into public.products (id, category_id, name, brand, unit, price, mrp, dis
   ('kurkure-masala-munch', 'snacks', 'Kurkure Masala Munch', 'Kurkure', '75 g', 18, 20, 'Popular', 4.8, 11840, '/products/kurkure-masala-munch.png', 'Crunchy masala corn puffs sealed fresh for rail travel.', true, 6),
   ('haldiram-aloo-bhujia', 'snacks', 'Haldiram''s Aloo Bhujia', 'Haldiram''s', '150 g', 42, 50, 'Price Drop', 4.8, 6730, '/products/haldiram-aloo-bhujia.png', 'Classic crispy potato & gram flour namkeen.', false, 7),
   ('maggi-cuppa', 'snacks', 'Maggi Cuppa Masala Noodles', 'Maggi', '70 g', 45, 50, null, 4.7, 4890, '/products/maggi-cuppa.png', 'Instant masala cup noodles with foldable fork inside.', true, 8),
-  ('dairy-milk', 'snacks', 'Cadbury Dairy Milk Chocolate Bar', 'Cadbury', '50 g', 42, 50, 'Price Drop', 4.9, 8950, '/products/dairy-milk.png', 'Creamy milk chocolate bar.', false, 9),
+  ('dairy-milk', 'sweets-treats', 'Cadbury Dairy Milk Chocolate Bar', 'Cadbury', '50 g', 42, 50, 'Price Drop', 4.9, 8950, '/products/dairy-milk.png', 'Creamy milk chocolate bar.', false, 9),
   ('dolo-650', 'medicines', 'Dolo 650mg Tablets', 'Micro Labs', '15 tabs', 29, 34, 'Essential', 4.9, 13157, '/products/dolo-650.png', 'Paracetamol 650mg fever and headache relief strip.', true, 10),
   ('saridon', 'medicines', 'New Saridon Strip of 10 Tablets', 'Bayer', '10 tabs', 48, 55, null, 4.8, 4788, '/products/saridon.png', 'Fast headache & travel fatigue relief.', false, 11),
   ('strepsils-orange', 'medicines', 'Strepsils Orange Medicated Lozenges', 'Strepsils', '8 tabs', 26, 30, null, 4.8, 3353, '/products/strepsils-orange.png', 'Soothing throat lozenges for sore throat relief.', false, 12),
@@ -211,10 +254,10 @@ insert into public.products (id, category_id, name, brand, unit, price, mrp, dis
   ('boat-usbc', 'electronics', 'boAt Type-C Fast Charging Cable', 'boAt', '1.5 m', 149, 299, '50% OFF', 4.7, 2940, '/products/boat-usbc.png', 'Braided durable USB-C cable compatible with train socket chargers.', true, 17),
   ('powerbank', 'electronics', '10000mAh Compact Fast Power Bank', 'Portronics', '1 unit', 699, 1299, 'Price Drop', 4.8, 1890, '/products/powerbank.png', 'Dual-port 22.5W fast charging backup battery pre-charged.', false, 18),
   ('earphones', 'electronics', 'boAt BassHeads 100 Wired Earphones', 'boAt', '1 unit', 279, 499, 'Price Drop', 4.6, 5120, '/products/earphones.png', 'In-ear wired earphones with mic for movies & calls on train.', false, 19),
-  ('pampers-diapers', 'hygiene-baby', 'Pampers All Round Protection Pants (M)', 'Pampers', '11 pcs', 129, 159, 'Travel Pack', 4.9, 3420, '/products/pampers-diapers.png', 'Convenient 5-count baby diaper travel pack.', true, 20),
+  ('pampers-diapers', 'hygiene-baby', 'Pampers All Round Protection Pants (M)', 'Pampers', '11 pcs', 129, 159, 'Travel Pack', 4.9, 3420, '/products/pampers-diapers.png', 'Convenient baby diaper travel pack.', true, 20),
   ('dettol-sanitizer', 'hygiene-baby', 'Dettol Original Hand Sanitizer', 'Dettol', '50 ml', 24, 28, null, 4.8, 7210, '/products/dettol-sanitizer.png', 'Pocket instant hand sanitizer kills 99.9% germs.', true, 21),
   ('wet-wipes', 'hygiene-baby', 'Refreshing Germ-Shield Wet Wipes', 'Savlon', '10 wipes', 42, 50, null, 4.7, 2190, '/products/wet-wipes.png', 'Resealable travel wet wipes for hands and face.', false, 22),
-  ('colgate-travel', 'hygiene-baby', 'Colgate Travel Dental Kit', 'Colgate', '1 kit', 59, 70, null, 4.8, 1950, '/products/colgate-travel.png', 'Foldable toothbrush + toothpaste combo for overnight trains.', false, 23),
+  ('colgate-travel', 'sleep-comfort', 'Colgate Travel Dental Kit', 'Colgate', '1 kit', 59, 70, null, 4.8, 1950, '/products/colgate-travel.png', 'Foldable toothbrush + toothpaste combo for overnight trains.', false, 23),
   ('whisper-pads', 'hygiene-baby', 'Whisper Ultra Clean XL+ Pads', 'Whisper', '7 pads', 89, 105, null, 4.9, 4310, '/products/whisper-pads.png', 'Travel hygiene pack delivered discreetly to your berth.', false, 24),
   ('sprite-can', 'water-drinks', 'Sprite Refreshing Lemon-Lime Can', 'Sprite', '300 ml', 38, 40, null, 4.8, 6410, '/products/sprite-can.png', 'Crisp lemon-lime sparkling drink chilled for your journey.', true, 25),
   ('tropicana-orange', 'water-drinks', 'Tropicana Orange Delight Juice', 'Tropicana', '180 ml', 19, 20, 'Travel Pack', 4.7, 3890, '/products/tropicana-orange.png', 'Refreshing orange fruit beverage tetra pack with straw.', false, 26),
@@ -222,17 +265,54 @@ insert into public.products (id, category_id, name, brand, unit, price, mrp, dis
   ('doritos', 'snacks', 'Doritos Sweet Chilli Tortilla Chips', 'Doritos', '44 g', 19, 20, 'Crunchy', 4.8, 4920, '/products/doritos.png', 'Bold sweet-chilli crunchy corn nachos pack.', false, 28),
   ('good-day', 'snacks', 'Britannia Good Day Cashew Cookies', 'Britannia', '75 g', 18, 20, 'Chai Partner', 4.8, 7450, '/products/good-day.png', 'Buttery baked cashew cookies ideal for morning chai on train.', false, 29),
   ('bourbon', 'snacks', 'Britannia Bourbon Chocolate Biscuits', 'Britannia', '150 g', 32, 40, 'Price Drop', 4.9, 6230, '/products/bourbon.png', 'Rich chocolate cream-filled biscuits dusted with sugar crystals.', false, 30),
-  ('perk', 'snacks', 'Cadbury Perk Chocolate Wafer Bar', 'Cadbury', '40 g', 18, 20, null, 4.7, 4180, '/products/perk.png', 'Light crispy wafer coated in smooth milk chocolate.', false, 31),
+  ('perk', 'sweets-treats', 'Cadbury Perk Chocolate Wafer Bar', 'Cadbury', '40 g', 18, 20, null, 4.7, 4180, '/products/perk.png', 'Light crispy wafer coated in smooth milk chocolate.', false, 31),
   ('vicks-vaporub', 'medicines', 'Vicks VapoRub Cold & Congestion Balm', 'Vicks', '25 ml', 79, 95, 'AC Coach Must', 4.9, 8340, '/products/vicks-vaporub.png', 'Soothing menthol relief for AC coach cold, cough & blocked nose.', true, 32),
   ('band-aid', 'medicines', 'Band-Aid Tru-Stay Washproof Strips', 'Band-Aid', '10 strips', 28, 35, 'First Aid', 4.8, 3560, '/products/band-aid.png', 'Flexible breathable adhesive bandages for minor cuts & blisters.', false, 33),
   ('amul-lassi', 'water-drinks', 'Amul Masti Spiced Buttermilk', 'Amul', '200 ml', 15, 18, 'City Special', 4.9, 9120, '/products/amul-lassi.png', 'Chilled North-Indian jeera spiced chaas tetra pack.', true, 34),
-  ('soan-papdi', 'snacks', 'Haldiram''s Classic Cardamom Soan Papdi', 'Haldiram''s', '250 g', 59, 75, 'City Special', 4.9, 11240, '/products/soan-papdi.png', 'Flaky cardamom-pistachio Indian sweet box — iconic Delhi gift pack.', true, 35),
+  ('soan-papdi', 'sweets-treats', 'Haldiram''s Classic Cardamom Soan Papdi', 'Haldiram''s', '250 g', 59, 75, 'City Special', 4.9, 11240, '/products/soan-papdi.png', 'Flaky cardamom-pistachio Indian sweet box — iconic Delhi gift pack.', true, 35),
   ('jaljeera', 'water-drinks', 'Paper Boat Classic Jaljeera', 'Paper Boat', '250 ml', 25, 30, 'City Special', 4.8, 4510, '/products/jaljeera.png', 'Tangy roasted-cumin & mint cooler for long train rides.', false, 36),
-  ('thums-up-can', 'water-drinks', 'Thunder Cola Strong Fizz Can', 'Thunder', '300 ml', 38, 40, null, 4.8, 7420, '/products/thums-up-can.jpg', 'Bold chilled fizzy cola can delivered straight to your train berth.', true, 37),
-  ('eno-fruit-salt', 'medicines', 'Fizz Relief Lemon Mint Fruit Salt', 'Fizz Relief', '6 x 5 g', 54, 60, 'Travel Must', 4.9, 5380, '/products/eno-fruit-salt.jpg', 'Fast effervescent acidity, gas and stomach discomfort relief sachets.', true, 38),
-  ('odomos-spray', 'medicines', 'Safe Shield Herbal Repellent Mist', 'Safe Shield', '100 ml', 99, 119, 'Night Train', 4.8, 4210, '/products/odomos-spray.jpg', 'Citronella & aloe gentle mosquito protection mist for sleeper & AC coaches.', true, 39),
-  ('neck-pillow', 'hygiene-baby', 'Ergonomic Memory-Foam Travel Neck Pillow', 'RailQuick Comfort', '1 unit', 349, 599, 'Price Drop', 4.9, 3650, '/products/neck-pillow.jpg', 'Soft brushed charcoal contoured U-neck pillow with snap-lock clasp for berth sleep.', true, 40)
+  ('thums-up-can', 'water-drinks', 'Thunder Cola Strong Fizz Can', 'Thunder', '300 ml', 38, 40, null, 4.8, 7420, '/products/thums-up-can.png', 'Bold chilled fizzy cola can delivered straight to your train berth.', true, 37),
+  ('eno-fruit-salt', 'medicines', 'Fizz Relief Lemon Mint Fruit Salt', 'Fizz Relief', '6 x 5 g', 54, 60, 'Travel Must', 4.9, 5380, '/products/eno-fruit-salt.png', 'Fast effervescent acidity, gas and stomach discomfort relief sachets.', true, 38),
+  ('odomos-spray', 'sleep-comfort', 'Safe Shield Herbal Repellent Mist', 'Safe Shield', '100 ml', 99, 119, 'Night Train', 4.8, 4210, '/products/odomos-spray.png', 'Citronella & aloe gentle mosquito protection mist for sleeper & AC coaches.', true, 39),
+  ('neck-pillow', 'sleep-comfort', 'Ergonomic Memory-Foam Travel Neck Pillow', 'RailQuick Comfort', '1 unit', 349, 599, '42% OFF', 4.9, 3650, '/products/neck-pillow.png', 'Soft brushed charcoal contoured U-neck pillow with snap-lock clasp for berth sleep.', true, 40),
+  ('paper-napkins', 'hygiene-baby', 'Soft Touch Paper Napkins Pack', 'Origami', '50 pulls', 39, 45, 'Travel Must', 4.8, 5120, '/products/paper-napkins.png', '2-ply soft hygienic paper napkins for meals and seat cleanup.', true, 41),
+  ('paracetamol-500', 'medicines', 'Calpol 500mg Paracetamol Tablets', 'GSK', '15 tabs', 16, 18, 'OTC Care', 4.9, 9420, '/products/paracetamol-500.png', 'Gentle 500mg Paracetamol OTC strip for fever and body ache.', true, 42),
+  ('bisleri-2pack', 'water-drinks', 'Bisleri Mineral Water (2 x 1L Family Pack)', 'Bisleri', '2 x 1 L', 36, 40, 'Save ₹4', 4.9, 6840, '/products/bisleri-1l.png', 'Twin 1-litre chilled Bisleri mineral water bottles for overnight train journeys.', true, 43),
+  ('coca-cola-2pack', 'water-drinks', 'Coca-Cola Chilled 2-Can Coach Pack', 'Coca-Cola', '2 x 300 ml', 74, 80, 'Combo Saver', 4.8, 3910, '/products/coca-cola-can.png', 'Two ice-cold sparkling cans ready to share at your train berth.', false, 44),
+  ('rail-crunch-combo', 'snacks', 'Midnight Crunch Snack Trio Pack', 'RailQuick Value', '3 packs', 55, 60, 'Journey Combo', 4.9, 5420, '/products/kurkure-masala-munch.png', 'Travellers bestseller combo of Kurkure, Lays Magic Masala & Aloo Bhujia.', true, 45),
+  ('choco-treat-duo', 'sweets-treats', 'Dairy Milk + Perk Travel Treat Duo', 'Cadbury', '2 bars', 58, 70, '17% OFF', 4.9, 4310, '/products/dairy-milk.png', 'Sweet milk chocolate & crispy wafer duo packed chilled for night rides.', true, 46),
+  ('tea-biscuit-pack', 'sweets-treats', 'Good Day & Bourbon Biscuit Duo', 'Britannia', '225 g', 49, 60, '18% OFF', 4.8, 3780, '/products/bourbon.png', 'Cashew cookies & rich chocolate cream biscuits for group rail journeys.', false, 47),
+  ('fever-relief-kit', 'medicines', 'Train Fever & Hydration Relief Kit (Dolo + ORS)', 'OTC Care', 'Combo Kit', 48, 54, 'Essential Kit', 4.9, 3120, '/products/dolo-650.png', 'Quick-relief pair combining Dolo 650mg strip & Electral ORS sachet.', true, 48),
+  ('hygiene-fresh-kit', 'hygiene-baby', 'Coach Hygiene Duo (Sanitizer + Wet Wipes)', 'Care Essentials', '2 items', 79, 93, '15% OFF', 4.8, 2890, '/products/wet-wipes.png', 'Refreshing alcohol wipes paired with portable hand sanitizer bottle.', true, 49),
+  ('power-backup-combo', 'electronics', '10000mAh Power Bank + Type-C Cable Combo', 'Portronics x boAt', 'Combo', 799, 1598, '50% OFF', 4.9, 1460, '/products/powerbank.png', 'Ready-charged 22.5W backup bank bundled with braided Type-C fast cable.', true, 50),
+  ('tws-earbuds', 'electronics', 'boAt Airdopes Wireless Earbuds (TWS)', 'boAt', '1 pair', 899, 1990, '55% OFF', 4.8, 4210, '/products/tws-earbuds.png', 'True wireless earbuds with 40H charging case for peaceful overnight train journeys.', true, 51),
+  ('iphone-20w-charger', 'electronics', 'Apple-Fit 20W USB-C iPhone Charger + Lightning Cable', 'Belkin / MFI', 'Adapter + Cable', 499, 999, '50% OFF', 4.9, 3180, '/products/iphone-20w-charger.png', 'Fast 20W PD wall adapter bundled with braided USB-C to Lightning iPhone cable.', true, 52),
+  ('dual-fast-charger', 'electronics', '30W Dual-Port Wall Charger + 3-in-1 Multi Cable', 'Portronics', 'Adapter + 3-in-1', 399, 799, '50% OFF', 4.8, 2740, '/products/dual-fast-charger.png', '2-pin Indian train socket wall charger (USB-C + USB-A) with Type-C, Lightning & Micro tips.', true, 53),
+  ('luggage-lock', 'sleep-comfort', '3-Digit Combination Luggage Cable Lock', 'RailQuick Security', '1 unit', 199, 349, '43% OFF', 4.9, 3420, '/products/luggage-lock.png', 'Heavy-duty braided steel cable number lock for securing luggage chains under train berths.', true, 54),
+  ('toilet-sanitizer', 'hygiene-baby', 'SeatGuard Toilet Seat & Surface Sanitizer', 'SeatGuard', '50 ml', 99, 120, 'Train Hygiene', 4.9, 4610, '/products/toilet-sanitizer.png', 'Fast-drying 99.9% germ protection spray for washroom seats & tray tables on trains.', true, 55),
+  ('eye-mask-earplugs', 'sleep-comfort', 'Blackout 3D Sleep Eye Mask & Soft Earplugs', 'RailQuick Comfort', '1 set', 149, 249, '40% OFF', 4.9, 2940, '/products/eye-mask-earplugs.png', 'Contoured light-blocking sleep mask paired with noise-reducing earplugs for AC coaches.', true, 56),
+  ('bedsheet-liner', 'sleep-comfort', 'Clean Berth Hygiene Sheet & Pillow Cover Kit', 'RailQuick Comfort', '2 pcs', 129, 199, '35% OFF', 4.8, 2150, '/products/bedsheet-liner.png', 'Sterile sealed single-use soft spunbond berth sheet & pillow cover for hygienic rail sleep.', false, 57),
+  ('crispbreak-wafer', 'sweets-treats', 'CrispBreak 4-Finger Chocolate Wafer Bar', 'CrispBreak', '38.5 g', 35, 40, '12% OFF', 4.8, 5120, '/products/crispbreak-wafer.png', 'Crispy cocoa wafer fingers coated in silky milk chocolate — light train snack.', true, 58),
+  ('bisleri-500', 'water-drinks', 'Bisleri Mineral Water Pocket Pack', 'Bisleri', '500 ml', 10, 10, null, 4.9, 9320, '/products/bisleri-1l.png', 'Compact sealed 500 ml chilled mineral water bottle for short coach trips.', false, 59),
+  ('red-bull-2pack', 'water-drinks', 'Red Bull Energy Drink Twin Pack', 'Red Bull', '2 x 250 ml', 235, 250, 'Save ₹15', 4.9, 3410, '/products/red-bull.png', 'Chilled twin pack of Red Bull energy cans for overnight train journeys.', false, 60),
+  ('sprite-2pack', 'water-drinks', 'Sprite Lime-Lemon Chilled Twin Cans', 'Sprite', '2 x 300 ml', 74, 80, '8% OFF', 4.8, 4180, '/products/sprite-can.png', 'Crisp sparkling lemon-lime refreshment served chilled at the ANVT platform.', false, 61),
+  ('good-day-cashew', 'snacks', 'Britannia Good Day Cashew Family Pack', 'Britannia', '150 g', 38, 40, 'Travel Pack', 4.8, 6820, '/products/good-day.png', 'Larger crisp cashew cookie pack ideal for sharing across the berth.', false, 62),
+  ('kurkure-family-pack', 'snacks', 'Kurkure Masala Munch Party Pack', 'Kurkure', '150 g', 38, 40, 'Best Value', 4.9, 7420, '/products/kurkure-masala-munch.png', 'Extra crunchy spicy masala munch share pack for group rail travel.', false, 63),
+  ('dolo-twin-pack', 'medicines', 'Dolo 650 Fever & Pain Twin Strip', 'Micro Labs', '30 tabs', 58, 68, '15% OFF', 4.9, 5810, '/products/dolo-650.png', 'Double value pack of doctor-trusted fever & headache relief tablets.', false, 64),
+  ('electral-twin', 'medicines', 'Electral WHO ORS Hydration Twin Pack', 'FDC Electral', '2 x 21.8 g', 42, 46, 'Save ₹4', 4.9, 4930, '/products/electral-ors.png', 'Twin WHO-formula electrolyte sachets to restore hydration quickly on trains.', false, 65),
+  ('wet-wipes-30', 'hygiene-baby', 'FreshTouch Antibacterial Travel Wipes', 'FreshTouch', '30 wipes', 69, 85, '19% OFF', 4.8, 3740, '/products/wet-wipes.png', 'Gentle alcohol-free aloe cleansing wipes for hands, face & tray tables.', false, 66),
+  ('dairy-milk-share', 'sweets-treats', 'Cadbury Dairy Milk Classic Share Bar', 'Cadbury', '110 g', 95, 105, '10% OFF', 4.9, 8910, '/products/dairy-milk.png', 'Rich classic milk chocolate family bar kept chilled before berth delivery.', false, 67),
+  ('boat-typec-braided', 'electronics', 'boAt Deuce Braided Type-C Fast Cable', 'boAt', '1.5 m', 229, 499, '54% OFF', 4.8, 3120, '/products/boat-usbc.png', 'Extra-long 1.5m braided fast-charging USB-C cable that easily reaches upper berths.', false, 68),
+  ('powerbank-20k', 'electronics', '20000mAh 22.5W Long-Journey Power Bank', 'Portronics', '20000 mAh', 1249, 1999, '38% OFF', 4.8, 2640, '/products/powerbank.png', 'High-capacity dual-port PD power bank capable of 4 full phone charges on 24hr trains.', false, 69),
+  ('sleep-overnight-combo', 'sleep-comfort', 'Overnight AC Berth Comfort Combo', 'RailQuick Comfort', '1 kit', 349, 549, '36% OFF', 4.9, 3890, '/products/neck-pillow.png', 'Memory-foam neck pillow paired with blackout eye mask & soft earplugs for peaceful train sleep.', true, 70),
+  ('thums-up-2pack', 'water-drinks', 'Thunder Strong Cola Chilled Twin Cans', 'Thunder', '2 x 300 ml', 74, 80, 'Save ₹6', 4.8, 3980, '/products/thums-up-can.png', 'Two bold chilled cola cans packed ice-cold for long rail routes.', false, 71),
+  ('tropicana-2pack', 'water-drinks', 'Tropicana Orange Delight Twin Pack', 'Tropicana', '2 x 180 ml', 36, 40, '10% OFF', 4.8, 2910, '/products/tropicana-orange.png', 'Pair of chilled ready-to-sip orange fruit cartons with straws.', false, 72),
+  ('bourbon-twin', 'snacks', 'Britannia Bourbon Crème Value Twin Pack', 'Britannia', '2 x 150 g', 60, 80, '25% OFF', 4.9, 4420, '/products/bourbon.png', 'Double pack of dark chocolate cream biscuits for overnight journeys.', false, 73),
+  ('strepsils-24', 'medicines', 'Strepsils Honey & Orange Lozenges Box', 'Strepsils', '24 lozenges', 72, 85, '15% OFF', 4.8, 3190, '/products/strepsils-orange.png', 'Full travel pack of throat soothing lozenges for AC coach dryness.', false, 74),
+  ('dettol-duo', 'hygiene-baby', 'Dettol Sanitizing Gel Value Twin Bottles', 'Dettol', '2 x 50 ml', 45, 56, '20% OFF', 4.9, 3860, '/products/dettol-sanitizer.png', 'Pocket dual hand sanitizer bottles for pre-meal hygiene in coaches.', false, 75),
+  ('iphone-lightning-pro', 'electronics', 'Fast USB-C to Lightning Braided Cable', 'Belkin', '1.2 m', 299, 599, '50% OFF', 4.9, 2540, '/products/iphone-20w-charger.png', 'MFI-ready rapid charge & sync cable designed for iPhone coach sockets.', false, 76)
 on conflict (id) do update set
+  category_id = excluded.category_id,
   name = excluded.name,
   price = excluded.price,
   mrp = excluded.mrp,
@@ -241,35 +321,50 @@ on conflict (id) do update set
   image_url = excluded.image_url,
   updated_at = now();
 
-insert into public.products (id, category_id, mode, is_veg, name, brand, unit, price, mrp, discount_label, rating, rating_count, delivery_eta, image_url, description, is_featured, sort_order) values
-  ('cafe-samosa', 'cafe-hot-bites', 'cafe', true, 'Crispy Punjabi Samosa (2 pcs)', 'RailQuick Cafe', '2 pcs', 35, 45, 'Top Choice', 4.9, 4280, '10 mins • Hot', '/cafe/samosa.jpg', 'Golden flaky pastry stuffed with spiced potatoes, peas & mint chutney.', true, 25),
-  ('cafe-masala-chai', 'cafe-chai-coffee', 'cafe', true, 'Adrak Elaichi Masala Chai Flask', 'RailQuick Cafe', '200 ml', 39, 49, 'Fresh Brew', 4.9, 6810, '8 mins • Hot', '/cafe/masala-chai.jpg', 'Slow-brewed Assam tea infused with crushed ginger & cardamom.', true, 26),
-  ('cafe-cold-coffee', 'cafe-chai-coffee', 'cafe', true, 'Iced Vietnamese Cold Coffee', 'RailQuick Cafe', '250 ml', 79, 99, 'Swish Pick', 4.8, 3190, '10 mins • Chilled', '/cafe/cold-coffee.jpg', 'Bold espresso shaken over ice with velvety condensed cream.', true, 27),
-  ('cafe-grilled-sandwich', 'cafe-sandwiches', 'cafe', true, 'Bombay Grilled Cheese Sandwich', 'RailQuick Cafe', '1 jumbo', 75, 95, 'Chef Special', 4.8, 2540, '10 mins • Hot', '/cafe/grilled-sandwich.jpg', 'Toasted sourdough layered with melted cheddar, corn & green chutney.', true, 28),
-  ('cafe-fries', 'cafe-hot-bites', 'cafe', true, 'Peri-Peri Crispy Fries', 'RailQuick Cafe', '130 g', 69, 89, 'Crispy', 4.7, 1980, '9 mins • Hot', '/cafe/fries.jpg', 'Crunchy golden fries tossed in tangy peri-peri spice mix.', false, 29),
-  ('cafe-paneer-puff', 'cafe-sandwiches', 'cafe', true, 'Butter Masala Paneer Puff', 'RailQuick Cafe', '1 pc', 49, 59, 'Oven Fresh', 4.8, 2150, '8 mins • Hot', '/cafe/puff-pastry.jpg', 'Flaky buttery puff pastry filled with smoky tandoori paneer.', false, 30),
-  ('cafe-bun-maska', 'cafe-sandwiches', 'cafe', true, 'Warm Irani Bun Maska', 'RailQuick Cafe', '1 pc', 39, 49, 'Chai Pair', 4.9, 1840, '8 mins • Hot', '/cafe/bun-maska.jpg', 'Pillow-soft sweet milk bun generously slathered with whipped butter.', false, 31),
-  ('cafe-garlic-bread', 'cafe-hot-bites', 'cafe', true, 'Cheesy Chilli Garlic Toast', 'RailQuick Cafe', '2 pcs', 65, 85, null, 4.7, 1420, '10 mins • Hot', '/cafe/garlic-bread.jpg', 'Herb-butter baguette slices baked with mozzarella & chilli flakes.', false, 32),
-  ('cafe-brownie', 'cafe-desserts', 'cafe', true, 'Gooey Belgian Chocolate Brownie', 'RailQuick Cafe', '80 g', 75, 95, 'Sweet Bite', 4.9, 2790, '8 mins', '/cafe/brownie.jpg', 'Rich dark chocolate fudge brownie baked fresh with walnut crunch.', false, 33),
-  ('cafe-choco-shake', 'cafe-chai-coffee', 'cafe', true, 'Thick Belgian Chocolate Shake', 'RailQuick Cafe', '250 ml', 85, 105, 'Chilled', 4.8, 1650, '9 mins • Chilled', '/cafe/choco-shake.jpg', 'Creamy cold-blended Belgian cocoa shake sealed in a spill-proof bottle.', false, 34),
-  ('cafe-pakora', 'cafe-hot-bites', 'cafe', true, 'Crispy Kanda Onion Pakora Plate', 'RailQuick Cafe', '150 g', 49, 60, 'Hot & Crispy', 4.8, 1940, '9 mins • Hot', '/cafe/pakora.jpg', 'Crunchy spiced gram-flour onion fritters served with green chutney.', false, 35),
-  ('cafe-aloo-paratha', 'cafe-sandwiches', 'cafe', true, 'Homestyle Stuffed Aloo Paratha + Butter', 'RailQuick Cafe', '2 pcs', 79, 99, 'Cloud Kitchen', 4.9, 3420, '10 mins • Hot', '/cafe/aloo-paratha.jpg', 'Whole-wheat flatbread stuffed with spiced potatoes, butter & pickle.', true, 36),
-  ('cafe-idli-sambar', 'cafe-hot-bites', 'cafe', true, 'Steamed Mini Idli & Hot Sambar', 'RailQuick Cafe', '4 pcs', 59, 75, 'Light Meal', 4.8, 2310, '8 mins • Hot', '/cafe/idli-vada.jpg', 'Soft fluffy rice idlis served with aromatic sambar & coconut chutney.', false, 37),
-  ('cafe-gulab-jamun', 'cafe-desserts', 'cafe', true, 'Warm Khoya Gulab Jamun (2 pcs)', 'RailQuick Cafe', '2 pcs', 45, 55, 'Warm Sweet', 4.9, 3110, '7 mins • Warm', '/cafe/gulab-jamun.jpg', 'Melt-in-mouth cardamom saffron syrup soaked khoya dumplings.', false, 38)
+update public.products set category_id = 'sweets-treats' where id in ('dairy-milk', 'perk', 'soan-papdi');
+
+-- 5B. Featured Brand Spotlight Shelf (Add / Edit / Remove Brands directly from Supabase!)
+create table if not exists public.featured_spotlights (
+  id text primary key,
+  product_id text not null references public.products(id) on delete cascade,
+  brand_name text not null,
+  badge text not null default 'Featured',
+  headline text not null,
+  theme_color text not null default 'amber' check (theme_color in ('amber', 'emerald', 'sky', 'rose', 'violet')),
+  sort_order integer not null default 0,
+  is_active boolean not null default true,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.featured_spotlights enable row level security;
+
+drop policy if exists "Anyone can read featured spotlights" on public.featured_spotlights;
+create policy "Anyone can read featured spotlights"
+  on public.featured_spotlights for select
+  using (true);
+
+insert into public.featured_spotlights (id, product_id, brand_name, badge, headline, theme_color, sort_order, is_active) values
+  ('spot-kurkure', 'kurkure-masala-munch', 'KURKURE', 'Top Rated', 'Kurkure Masala Munch', 'amber', 1, true),
+  ('spot-dolo', 'dolo-650', 'MICRO LABS', '24/7 Care', 'Dolo 650 Tablets', 'emerald', 2, true),
+  ('spot-bisleri', 'bisleri-1l', 'BISLERI', 'Ice Cold', 'Bisleri Pure 1L', 'sky', 3, true),
+  ('spot-origami', 'paper-napkins', 'ORIGAMI', '2-Ply Soft', 'Soft Tissue Napkins', 'rose', 4, true)
 on conflict (id) do update set
-  mode = excluded.mode,
-  is_veg = excluded.is_veg,
-  name = excluded.name,
-  price = excluded.price,
-  mrp = excluded.mrp,
-  discount_label = excluded.discount_label,
-  image_url = excluded.image_url,
+  product_id = excluded.product_id,
+  brand_name = excluded.brand_name,
+  badge = excluded.badge,
+  headline = excluded.headline,
+  theme_color = excluded.theme_color,
+  sort_order = excluded.sort_order,
+  is_active = excluded.is_active,
   updated_at = now();
 
--- 6. PNR & Live Train Lookups
+-- 6. PNR & Live Train Lookups (with Customer Name & Mobile tracking)
 create table if not exists public.pnr_checks (
   id uuid primary key default gen_random_uuid(),
   user_id uuid references auth.users(id) on delete set null,
+  user_name text,
+  user_email text,
+  user_phone text,
   lookup_type text not null check (lookup_type in ('pnr', 'live_status')),
   pnr_number text,
   train_number text,
@@ -282,25 +377,32 @@ create table if not exists public.pnr_checks (
   created_at timestamptz not null default now()
 );
 
+alter table public.pnr_checks add column if not exists user_name text;
+alter table public.pnr_checks add column if not exists user_email text;
+alter table public.pnr_checks add column if not exists user_phone text;
+
 alter table public.pnr_checks enable row level security;
 
 drop policy if exists "Users can insert own pnr checks" on public.pnr_checks;
 create policy "Users can insert own pnr checks"
   on public.pnr_checks for insert
-  with check (auth.uid() = user_id or user_id is null);
+  with check (auth.uid() = user_id);
 
 drop policy if exists "Users can view own pnr checks" on public.pnr_checks;
 create policy "Users can view own pnr checks"
   on public.pnr_checks for select
   using (auth.uid() = user_id);
 
--- 7. Train Seat Orders (ANVT Halt Delivery)
+-- 7. Train Seat Orders (ANVT Halt Delivery + Mobile + Location + Splits)
 create table if not exists public.orders (
   id uuid primary key default gen_random_uuid(),
   order_code text unique not null,
   user_id uuid references auth.users(id) on delete set null,
   user_email text,
   user_name text,
+  user_phone text,
+  customer_phone text,
+  delivery_location jsonb,
   pnr_number text,
   journey_date text,
   train_number text not null,
@@ -310,15 +412,33 @@ create table if not exists public.orders (
   station_code text not null default 'ANVT',
   station_name text not null default 'Anand Vihar Terminal',
   items jsonb not null,
+  categorized_items jsonb,
+  vendor_assignments jsonb,
+  category_ids text[] not null default array[]::text[],
   item_total integer not null,
-  delivery_fee integer not null default 0,
+  gst_amount integer not null default 0,
+  handling_fee integer not null default 5,
+  delivery_fee integer not null default 20,
+  runner_tip integer not null default 0,
   grand_total integer not null,
-  payment_method text not null default 'UPI / Cash on Seat',
-  status text not null default 'confirmed',
+  payment_method text not null default 'UPI on Seat Delivery',
+  status text not null default 'pending_vendor',
+  vendor_confirmed_at timestamptz,
   created_at timestamptz not null default now()
 );
 
 alter table public.orders add column if not exists journey_date text;
+alter table public.orders add column if not exists categorized_items jsonb;
+alter table public.orders add column if not exists vendor_assignments jsonb;
+alter table public.orders add column if not exists gst_amount integer not null default 0;
+alter table public.orders add column if not exists handling_fee integer not null default 5;
+alter table public.orders add column if not exists vendor_confirmed_at timestamptz;
+alter table public.orders add column if not exists user_phone text;
+alter table public.orders add column if not exists customer_phone text;
+alter table public.orders add column if not exists delivery_location jsonb;
+alter table public.orders add column if not exists runner_tip integer not null default 0;
+alter table public.orders add column if not exists category_ids text[] not null default array[]::text[];
+alter table public.orders alter column category_ids set default array[]::text[];
 
 alter table public.orders enable row level security;
 
@@ -330,18 +450,101 @@ create policy "Users can view own orders"
 drop policy if exists "Users can create own orders" on public.orders;
 create policy "Users can create own orders"
   on public.orders for insert
-  with check (auth.uid() = user_id or user_id is null);
+  with check (auth.uid() = user_id);
 
 drop policy if exists "Users can update own orders" on public.orders;
 create policy "Users can update own orders"
   on public.orders for update
   using (auth.uid() = user_id);
 
+-- 7B. ANVT Vendors & Order Splitting Table (UUID + Existing Schema Compatible!)
+create table if not exists public.vendors (
+  id uuid primary key default gen_random_uuid(),
+  station_code text not null default 'ANVT',
+  name text not null,
+  zone text,
+  platform_info text,
+  vendor_category text default 'basic_essentials',
+  phone text,
+  categories text[] not null default array[]::text[],
+  is_online boolean not null default true,
+  is_active boolean not null default true,
+  updated_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+
+alter table public.vendors add column if not exists zone text;
+alter table public.vendors add column if not exists platform_info text;
+alter table public.vendors add column if not exists vendor_category text default 'basic_essentials';
+alter table public.vendors add column if not exists phone text;
+alter table public.vendors add column if not exists categories text[] default array[]::text[];
+alter table public.vendors add column if not exists is_online boolean not null default true;
+alter table public.vendors add column if not exists is_active boolean not null default true;
+alter table public.vendors add column if not exists updated_at timestamptz not null default now();
+
+alter table public.vendors enable row level security;
+drop policy if exists "Public read active vendors" on public.vendors;
+create policy "Public read active vendors" on public.vendors for select using (true);
+
+do $$
+declare
+  id_type text;
+begin
+  select data_type into id_type
+  from information_schema.columns
+  where table_schema = 'public' and table_name = 'vendors' and column_name = 'id';
+
+  if id_type = 'uuid' then
+    insert into public.vendors (id, station_code, name, zone, platform_info, categories) values
+      ('00000000-0000-4000-8000-000000000101'::uuid, 'ANVT', 'ANVT Travel Essentials Mart', 'Platform 1 Concourse', 'Platform 1 · Shop 12', array['Snacks & Biscuits', 'Water & Drinks', 'Hygiene & Napkins', 'Chocolates & Treats', 'Sleep & Berth Comfort', 'Sleep & Berth Care']),
+      ('00000000-0000-4000-8000-000000000102'::uuid, 'ANVT', 'ANVT Snacks & Beverages Corner', 'Platform 2 Stall', 'Platform 2 · Stall 05', array['Snacks & Biscuits', 'Water & Drinks', 'Chocolates & Treats']),
+      ('00000000-0000-4000-8000-000000000103'::uuid, 'ANVT', 'ANVT Rail Medical & Travel Tech', 'Main Concourse Counter', 'Concourse · Shop 02', array['OTC Medicines & ORS', 'Travel Tech'])
+    on conflict (id) do update set
+      name = excluded.name,
+      zone = coalesce(public.vendors.zone, excluded.zone),
+      categories = excluded.categories,
+      updated_at = now();
+  else
+    insert into public.vendors (id, station_code, name, zone, platform_info, categories) values
+      ('00000000-0000-4000-8000-000000000101', 'ANVT', 'ANVT Travel Essentials Mart', 'Platform 1 Concourse', 'Platform 1 · Shop 12', array['Snacks & Biscuits', 'Water & Drinks', 'Hygiene & Napkins', 'Chocolates & Treats', 'Sleep & Berth Comfort', 'Sleep & Berth Care']),
+      ('00000000-0000-4000-8000-000000000102', 'ANVT', 'ANVT Snacks & Beverages Corner', 'Platform 2 Stall', 'Platform 2 · Stall 05', array['Snacks & Biscuits', 'Water & Drinks', 'Chocolates & Treats']),
+      ('00000000-0000-4000-8000-000000000103', 'ANVT', 'ANVT Rail Medical & Travel Tech', 'Main Concourse Counter', 'Concourse · Shop 02', array['OTC Medicines & ORS', 'Travel Tech'])
+    on conflict (id) do update set
+      name = excluded.name,
+      zone = coalesce(public.vendors.zone, excluded.zone),
+      categories = excluded.categories,
+      updated_at = now();
+  end if;
+end $$;
+
+create table if not exists public.vendor_order_splits (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid references public.orders(id) on delete cascade,
+  order_code text not null,
+  vendor_id text not null,
+  vendor_name text not null,
+  inferred_categories text[] not null default array[]::text[],
+  items jsonb not null,
+  subtotal integer not null,
+  status text not null default 'pending_vendor',
+  confirmed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+alter table public.vendor_order_splits enable row level security;
+drop policy if exists "Anyone can view own split via order" on public.vendor_order_splits;
+create policy "Anyone can view own split via order" on public.vendor_order_splits
+  for select using (
+    exists (select 1 from public.orders o where o.id = order_id and o.user_id = auth.uid())
+  );
+
 -- 8. Coming Soon Train / Station Requests
 create table if not exists public.train_requests (
   id uuid primary key default gen_random_uuid(),
   user_id uuid references auth.users(id) on delete set null,
+  user_name text,
   user_email text,
+  user_phone text,
   train_number text,
   train_name text,
   station_code text,
@@ -349,6 +552,9 @@ create table if not exists public.train_requests (
   pnr_number text,
   created_at timestamptz not null default now()
 );
+
+alter table public.train_requests add column if not exists user_name text;
+alter table public.train_requests add column if not exists user_phone text;
 
 alter table public.train_requests enable row level security;
 
@@ -388,16 +594,21 @@ create policy "Users can read own contact messages"
   on public.contact_messages for select
   using (auth.uid() = user_id);
 
--- 10. Search Product Suggestions ("Suggest Us" when item not found)
+-- 10. Search Product Suggestions ("Request Item" when item not found — with caller mobile)
 create table if not exists public.product_suggestions (
   id uuid primary key default gen_random_uuid(),
   user_id uuid references auth.users(id) on delete set null,
+  user_name text,
   user_email text,
+  user_phone text,
   mode text not null default 'essentials' check (mode in ('essentials', 'cafe')),
   suggestion_text text not null,
   train_number text,
   created_at timestamptz not null default now()
 );
+
+alter table public.product_suggestions add column if not exists user_name text;
+alter table public.product_suggestions add column if not exists user_phone text;
 
 alter table public.product_suggestions enable row level security;
 
@@ -411,71 +622,385 @@ create policy "Users can read own suggestions"
   on public.product_suggestions for select
   using (auth.uid() = user_id);
 
--- 11. Enable Realtime for live admin toggles in Supabase Table Editor
+-- 11. Real-Time Customer Behavior Analytics (Searches, Voice, Category Taps, Product Clicks, Location, PNR)
+create table if not exists public.user_activity_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references auth.users(id) on delete set null,
+  user_name text,
+  user_email text,
+  user_phone text,
+  event_type text not null,
+  event_label text,
+  search_query text,
+  product_name text,
+  category_name text,
+  metadata jsonb not null default '{}'::jsonb,
+  station_code text default 'ANVT',
+  train_number text,
+  pnr_number text,
+  location_lat double precision,
+  location_lng double precision,
+  location_label text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.user_activity_logs add column if not exists search_query text;
+alter table public.user_activity_logs add column if not exists product_name text;
+alter table public.user_activity_logs add column if not exists category_name text;
+
+create index if not exists idx_activity_created_at on public.user_activity_logs (created_at desc);
+create index if not exists idx_activity_event_type on public.user_activity_logs (event_type);
+create index if not exists idx_activity_user_id on public.user_activity_logs (user_id);
+
+alter table public.user_activity_logs enable row level security;
+
+drop policy if exists "Users can insert own activity logs" on public.user_activity_logs;
+create policy "Users can insert own activity logs"
+  on public.user_activity_logs for insert
+  with check (auth.uid() = user_id);
+
+drop policy if exists "Users can view own activity logs" on public.user_activity_logs;
+create policy "Users can view own activity logs"
+  on public.user_activity_logs for select
+  using (auth.uid() = user_id);
+
+-- 12. Live Per-Customer Cart Sessions (Name + Callable Phone + Item Names + Total)
+create table if not exists public.cart_sessions (
+  id uuid primary key default gen_random_uuid(),
+  session_key text unique not null,
+  user_id uuid references auth.users(id) on delete cascade,
+  user_name text,
+  user_email text,
+  user_phone text,
+  train_number text,
+  pnr_number text,
+  item_names text,
+  items jsonb not null default '[]'::jsonb,
+  item_count integer not null default 0,
+  item_total integer not null default 0,
+  status text not null default 'active' check (status in ('active', 'checked_out', 'cleared')),
+  location_label text,
+  updated_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+
+alter table public.cart_sessions add column if not exists item_names text;
+
+create index if not exists idx_cart_sessions_updated on public.cart_sessions (updated_at desc);
+create index if not exists idx_cart_sessions_status on public.cart_sessions (status);
+
+alter table public.cart_sessions enable row level security;
+
+drop policy if exists "Users can manage own cart sessions" on public.cart_sessions;
+create policy "Users can manage own cart sessions"
+  on public.cart_sessions for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+-- 13. Enable Supabase Realtime across all live control & analytics tables
 do $$
-begin
-  alter publication supabase_realtime add table public.store_settings;
-exception when duplicate_object then null;
-end $$;
-
+begin alter publication supabase_realtime add table public.profiles; exception when duplicate_object then null; end $$;
 do $$
-begin
-  alter publication supabase_realtime add table public.app_config;
-exception when duplicate_object then null;
-end $$;
-
+begin alter publication supabase_realtime add table public.store_settings; exception when duplicate_object then null; end $$;
 do $$
-begin
-  alter publication supabase_realtime add table public.categories;
-exception when duplicate_object then null;
-end $$;
-
+begin alter publication supabase_realtime add table public.app_config; exception when duplicate_object then null; end $$;
 do $$
-begin
-  alter publication supabase_realtime add table public.products;
-exception when duplicate_object then null;
-end $$;
-
+begin alter publication supabase_realtime add table public.categories; exception when duplicate_object then null; end $$;
 do $$
-begin
-  alter publication supabase_realtime add table public.orders;
-exception when duplicate_object then null;
-end $$;
+begin alter publication supabase_realtime add table public.products; exception when duplicate_object then null; end $$;
+do $$
+begin alter publication supabase_realtime add table public.featured_spotlights; exception when duplicate_object then null; end $$;
+do $$
+begin alter publication supabase_realtime add table public.orders; exception when duplicate_object then null; end $$;
+do $$
+begin alter publication supabase_realtime add table public.vendor_order_splits; exception when duplicate_object then null; end $$;
+do $$
+begin alter publication supabase_realtime add table public.user_activity_logs; exception when duplicate_object then null; end $$;
+do $$
+begin alter publication supabase_realtime add table public.cart_sessions; exception when duplicate_object then null; end $$;
 
--- 11B. Dynamic Product Management & Optional Runner Tip Upgrades
-alter table public.products
-  alter column id set default ('prod-' || substr(gen_random_uuid()::text, 1, 8));
-alter table public.orders
-  add column if not exists runner_tip integer not null default 0;
+-- 14. Master Operations Views (Complete A-to-Z Visibility in Supabase Dashboard with IST Times)
+-- Drop existing views cleanly first so column additions never trigger 42P16 rename errors
+drop view if exists public.v_customer_master cascade;
+drop view if exists public.v_customer_live_carts cascade;
+drop view if exists public.v_customer_behavior_feed cascade;
+drop view if exists public.v_customer_orders_master cascade;
+drop view if exists public.v_customer_requests_and_support cascade;
+drop view if exists public.v_category_order_analytics cascade;
 
--- Example: Add a new product directly from Supabase SQL (auto-shows in catalog & search):
--- insert into public.products (category_id, mode, is_veg, name, brand, unit, price, mrp, delivery_eta, image_url, description, sort_order)
--- values ('electronics', 'essentials', true, '20W USB-C Fast Travel Adapter', 'Portronics', '1 unit', 399, 799, 'At ANVT halt', '/products/boat-usbc.png', 'Compact 20W PD wall adapter for train sockets.', 37);
+create view public.v_customer_master
+with (security_invoker = true) as
+with activity_agg as (
+  select
+    user_id,
+    count(*) as total_events,
+    count(*) filter (where event_type in ('search_typed', 'voice_search', 'product_request')) as total_searches,
+    max(search_query) filter (where search_query is not null) as last_search_query,
+    max(created_at) as last_activity_at
+  from public.user_activity_logs
+  where user_id is not null
+  group by user_id
+),
+order_agg as (
+  select
+    user_id,
+    count(*) as total_orders,
+    coalesce(sum(grand_total), 0) as lifetime_spend
+  from public.orders
+  where user_id is not null
+  group by user_id
+)
+select
+  p.id as user_id,
+  coalesce(p.preferred_name, p.full_name, 'Passenger') as customer_name,
+  p.phone as mobile_number,
+  p.email,
+  p.onboarding_completed,
+  p.is_blocked,
+  p.allow_ordering,
+  p.vip_priority,
+  p.custom_delivery_fee,
+  p.custom_min_order,
+  p.call_status,
+  p.admin_notes,
+  p.last_location->>'label' as live_location,
+  p.last_pnr,
+  p.last_train_no,
+  p.last_train_name,
+  p.last_coach,
+  p.last_seat,
+  cs.status as cart_status,
+  cs.item_names as live_cart_items,
+  coalesce(cs.item_total, 0) as live_cart_total,
+  coalesce(aa.total_events, 0) as total_events,
+  coalesce(aa.total_searches, 0) as total_searches,
+  aa.last_search_query,
+  coalesce(oa.total_orders, 0) as total_orders,
+  coalesce(oa.lifetime_spend, 0) as lifetime_spend,
+  to_char(coalesce(aa.last_activity_at, p.last_seen_at, p.updated_at) at time zone 'Asia/Kolkata', 'DD Mon YYYY, HH12:MI:SS AM') as last_seen_ist,
+  coalesce(aa.last_activity_at, p.last_seen_at, p.updated_at) as last_seen_at
+from public.profiles p
+left join public.cart_sessions cs on cs.user_id = p.id
+left join activity_agg aa on aa.user_id = p.id
+left join order_agg oa on oa.user_id = p.id
+order by last_seen_at desc nulls last;
 
+create view public.v_customer_live_carts
+with (security_invoker = true) as
+select
+  to_char(cs.updated_at at time zone 'Asia/Kolkata', 'DD Mon YYYY, HH12:MI:SS AM') as updated_ist,
+  cs.updated_at,
+  coalesce(cs.user_name, p.preferred_name, p.full_name, 'Passenger') as customer_name,
+  coalesce(cs.user_phone, p.phone) as mobile_number,
+  coalesce(cs.user_email, p.email) as email,
+  cs.status,
+  cs.item_count,
+  cs.item_total,
+  cs.item_names,
+  cs.train_number,
+  cs.pnr_number,
+  cs.location_label,
+  cs.items
+from public.cart_sessions cs
+left join public.profiles p on p.id = cs.user_id
+order by cs.updated_at desc;
+
+create view public.v_customer_behavior_feed
+with (security_invoker = true) as
+select
+  to_char(l.created_at at time zone 'Asia/Kolkata', 'DD Mon YYYY, HH12:MI:SS AM') as time_ist,
+  l.created_at,
+  coalesce(l.user_name, p.preferred_name, p.full_name, 'Passenger') as customer_name,
+  coalesce(l.user_phone, p.phone) as mobile_number,
+  coalesce(l.user_email, p.email) as email,
+  l.event_type,
+  l.event_label,
+  l.search_query,
+  l.product_name,
+  l.category_name,
+  l.train_number,
+  l.pnr_number,
+  l.location_label,
+  l.location_lat,
+  l.location_lng,
+  l.metadata
+from public.user_activity_logs l
+left join public.profiles p on p.id = l.user_id
+order by l.created_at desc;
+
+create view public.v_customer_orders_master
+with (security_invoker = true) as
+select
+  to_char(o.created_at at time zone 'Asia/Kolkata', 'DD Mon YYYY, HH12:MI:SS AM') as ordered_at_ist,
+  o.order_code,
+  o.status,
+  coalesce(o.user_name, p.preferred_name, p.full_name, 'Passenger') as customer_name,
+  coalesce(o.user_phone, o.customer_phone, p.phone) as mobile_number,
+  coalesce(o.user_email, p.email) as email,
+  coalesce(p.vip_priority, false) as vip_priority,
+  o.pnr_number,
+  o.train_number,
+  o.train_name,
+  o.coach,
+  o.seat_number,
+  o.item_total,
+  o.gst_amount,
+  o.handling_fee,
+  o.delivery_fee,
+  o.grand_total,
+  o.payment_method,
+  o.category_ids,
+  o.items,
+  o.vendor_assignments,
+  o.delivery_location->>'label' as delivery_gps_label,
+  o.created_at
+from public.orders o
+left join public.profiles p on p.id = o.user_id
+order by o.created_at desc;
+
+create view public.v_customer_requests_and_support
+with (security_invoker = true) as
+select
+  to_char(ps.created_at at time zone 'Asia/Kolkata', 'DD Mon YYYY, HH12:MI:SS AM') as time_ist,
+  'item_request'::text as request_kind,
+  coalesce(ps.user_name, p.preferred_name, p.full_name, 'Passenger') as customer_name,
+  coalesce(ps.user_phone, p.phone) as mobile_number,
+  coalesce(ps.user_email, p.email) as email,
+  ps.suggestion_text as details,
+  ps.train_number,
+  null::text as pnr_number,
+  ps.created_at
+from public.product_suggestions ps
+left join public.profiles p on p.id = ps.user_id
+union all
+select
+  to_char(tr.created_at at time zone 'Asia/Kolkata', 'DD Mon YYYY, HH12:MI:SS AM') as time_ist,
+  'train_request'::text as request_kind,
+  coalesce(tr.user_name, p.preferred_name, p.full_name, 'Passenger') as customer_name,
+  coalesce(tr.user_phone, p.phone) as mobile_number,
+  coalesce(tr.user_email, p.email) as email,
+  concat_ws(' • ', tr.train_number, tr.train_name, tr.station_code) as details,
+  tr.train_number,
+  tr.pnr_number,
+  tr.created_at
+from public.train_requests tr
+left join public.profiles p on p.id = tr.user_id
+union all
+select
+  to_char(cm.created_at at time zone 'Asia/Kolkata', 'DD Mon YYYY, HH12:MI:SS AM') as time_ist,
+  'support_message'::text as request_kind,
+  cm.full_name as customer_name,
+  coalesce(cm.phone, p.phone) as mobile_number,
+  cm.email,
+  concat('[', cm.topic, '] ', cm.message) as details,
+  null::text as train_number,
+  cm.pnr_number,
+  cm.created_at
+from public.contact_messages cm
+left join public.profiles p on p.id = cm.user_id
+order by created_at desc;
+
+create view public.v_category_order_analytics
+with (security_invoker = true) as
+with ordered_stats as (
+  select
+    coalesce(elem->>'category', 'Uncategorized') as category_label,
+    sum(coalesce((elem->>'item_count')::integer, (elem->>'itemCount')::integer, 0)) as total_ordered_units,
+    sum(coalesce((elem->>'subtotal')::integer, 0)) as total_ordered_revenue
+  from public.orders o,
+       lateral jsonb_array_elements(coalesce(o.categorized_items, '[]'::jsonb)) as elem
+  group by 1
+),
+active_cart_stats as (
+  select
+    coalesce(p.category_id, 'unknown') as category_id,
+    sum(coalesce((item->>'quantity')::integer, 0)) as live_cart_units
+  from public.cart_sessions cs,
+       lateral jsonb_array_elements(coalesce(cs.items, '[]'::jsonb)) as item
+  left join public.products p on p.id = coalesce(item->>'id', item->>'product_id')
+  where cs.status = 'active'
+  group by 1
+)
+select
+  c.sort_order,
+  c.id as category_id,
+  c.name as category_name,
+  count(pr.id) as total_skus,
+  coalesce(acs.live_cart_units, 0) as live_cart_units,
+  coalesce(os.total_ordered_units, 0) as total_ordered_units,
+  coalesce(os.total_ordered_revenue, 0) as total_ordered_revenue
+from public.categories c
+left join public.products pr on pr.category_id = c.id and pr.in_stock = true
+left join active_cart_stats acs on acs.category_id = c.id
+left join ordered_stats os on lower(os.category_label) = lower(c.name)
+group by c.sort_order, c.id, c.name, acs.live_cart_units, os.total_ordered_units, os.total_ordered_revenue
+order by c.sort_order asc;
+
+revoke all on public.v_customer_master from anon, authenticated;
+revoke all on public.v_customer_live_carts from anon, authenticated;
+revoke all on public.v_customer_behavior_feed from anon, authenticated;
+revoke all on public.v_customer_orders_master from anon, authenticated;
+revoke all on public.v_customer_requests_and_support from anon, authenticated;
+revoke all on public.v_category_order_analytics from anon, authenticated;
+
+-- 15. Sample Test Order Seed (Safe after all columns added above)
+insert into public.orders (
+  order_code, user_email, user_name, user_phone, customer_phone, pnr_number, journey_date,
+  train_number, train_name, coach, seat_number, station_code, station_name,
+  items, categorized_items, vendor_assignments, category_ids,
+  item_total, gst_amount, handling_fee, delivery_fee, grand_total,
+  payment_method, status
+) values (
+  'RQ-ANVT01',
+  'test.anvt@railquick.in',
+  'Aarav Sharma (ANVT Test)',
+  '+91 9876543210',
+  '+91 9876543210',
+  '2415896320',
+  to_char(now() at time zone 'Asia/Kolkata', 'DD-MM-YYYY'),
+  '12558',
+  'Sapt Kranti SF Express',
+  'B3',
+  '24 (SL)',
+  'ANVT',
+  'Anand Vihar Terminal',
+  '[
+    {"id":"bisleri-1l","name":"Bisleri Packaged Mineral Water","unit":"1 L","price":20,"quantity":2,"image_url":"/products/bisleri-1l.png","category_id":"water-drinks","inferred_category":"Water & Hydration"},
+    {"id":"kurkure-masala-munch","name":"Kurkure Masala Munch","unit":"75 g","price":20,"quantity":2,"image_url":"/products/kurkure-masala-munch.png","category_id":"snacks","inferred_category":"Snacks & Biscuits"},
+    {"id":"dolo-650","name":"Dolo 650mg Paracetamol Tablets","unit":"15 tabs","price":30,"quantity":1,"image_url":"/products/dolo-650.png","category_id":"medicines","inferred_category":"OTC Medicines & ORS"}
+  ]'::jsonb,
+  '[
+    {"category":"Water & Hydration","item_count":2,"subtotal":40},
+    {"category":"Snacks & Biscuits","item_count":2,"subtotal":40},
+    {"category":"OTC Medicines & ORS","item_count":1,"subtotal":30}
+  ]'::jsonb,
+  '[
+    {"vendor_id":"00000000-0000-4000-8000-000000000101","vendor_name":"ANVT Travel Essentials Mart","subtotal":80,"status":"pending_vendor"},
+    {"vendor_id":"00000000-0000-4000-8000-000000000103","vendor_name":"ANVT Rail Medical & Travel Tech","subtotal":30,"status":"pending_vendor"}
+  ]'::jsonb,
+  array['water-drinks', 'snacks', 'medicines'],
+  110, 6, 5, 20, 141, 'UPI on Seat Delivery', 'pending_vendor'
+) on conflict (order_code) do nothing;
+
+-- 16. LIVE SUPABASE CONTROL & GHOST-TRACKING CHEAT SHEET (Run individually in SQL Editor)
+--   View 360° Customer Directory + Carts + Contacts:  select * from public.v_customer_master;
+--   Watch Every User Click / Search / Screen (IST):   select * from public.v_customer_behavior_feed limit 100;
+--   Watch Live Active Carts + Phone Numbers (IST):     select * from public.v_customer_live_carts;
+--   Track All Orders + Vendor Splits + VIP (IST):      select * from public.v_customer_orders_master;
+--   Check Item Requests / Train Requests / Support:    select * from public.v_customer_requests_and_support;
+--   Category Demand & Revenue Breakdown:               select * from public.v_category_order_analytics;
+--   Enable Cloud Voice-to-Text (Groq Whisper Free/Fast): update public.app_config set value = 'gsk_...' where key = 'groq_api_key';
+--   Hide/Out-of-stock item:      update public.products set in_stock = false where id = 'bisleri-1l';
+--   Restock or re-price item:    update public.products set in_stock = true, price = 18 where id = 'bisleri-1l';
+--   Add new product:             insert into public.products (category_id, name, brand, unit, price, mrp, image_url, sort_order) values ('snacks', 'New Item', 'Brand', '50 g', 25, 30, '/products/kurkure-masala-munch.png', 77);
+--   Add Featured Brand card:     insert into public.featured_spotlights (id, product_id, brand_name, badge, headline, theme_color, sort_order) values ('spot-boat', 'tws-earbuds', 'BOAT', '55% OFF', 'boAt Airdopes TWS', 'violet', 5);
+--   Close store (Unavailable):   update public.store_settings set is_open = false, closed_message = 'Due to high demand' where station_code = 'ANVT';
+--   Re-open store:               update public.store_settings set is_open = true where station_code = 'ANVT';
+--   Pause ordering for 1 user:   update public.profiles set allow_ordering = false where phone = '+91 9876543210';
+--   Give VIP free delivery:      update public.profiles set vip_priority = true, custom_delivery_fee = 0 where phone = '+91 9876543210';
+--   Log customer call outcome:   update public.profiles set call_status = 'called_confirmed', admin_notes = 'Confirmed seat B3-24' where phone = '+91 9876543210';
+--   Block a user completely:     update public.profiles set is_blocked = true where phone = '+91 9876543210';
 -- ============================================================================
--- 12. LIVE SUPABASE CONTROL QUERIES (Run individually in Supabase SQL Editor)
---     All updates reflect automatically inside the live RailQuick app (~5s / Realtime)
--- ============================================================================
 
--- A) Update any product price, MRP, or photo URL live:
--- update public.products
---   set price = 25, mrp = 30, image_url = '/products/bisleri-1l.png'
---   where id = 'bisleri-1l';
-
--- B) Hide or restock an item instantly:
--- update public.products set in_stock = false where id = 'red-bull';
-
--- C) Close or Open the ANVT store live:
---    When is_open = false: shows clean frosted "Closed right now" status pill, allows browsing &
---    adding Essentials to cart, locks final Checkout & closes RailQuick Cafe!
--- update public.store_settings set is_open = false, closed_message = 'Temporarily paused due to peak station order demand — Reopens shortly!' where station_code = 'ANVT';
--- update public.store_settings set is_open = true where station_code = 'ANVT';
-
--- D) Change RailKit API Key live (zero server restart required):
--- update public.app_config set value = 'YOUR_NEW_RAILKIT_KEY' where key = 'railkit_api_key';
-
--- E) Update WhatsApp support phone / email / Instagram URL live:
--- update public.app_config set value = '+91 9999999999' where key = 'support_phone';
-
--- F) Mark an order Delivered live (auto-hides "Order is Preparing • Live" on Home):
--- update public.orders set status = 'delivered' where order_code = 'RQ-123456';
+-- CRITICAL: Reload PostgREST schema cache immediately so new columns are visible right away!
+notify pgrst, 'reload schema';

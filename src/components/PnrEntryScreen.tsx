@@ -24,6 +24,7 @@ import {
 import type { CoachPositionItem, JourneyContext, PublicConfig, UserProfile } from '../types';
 import { useBackHandler } from '../lib/backHandler';
 import { openExternalDirect, openInstagramDirect } from '../lib/supabase';
+import { apiFetch } from '../lib/api';
 import { TrainCoachDiagram } from './TrainCoachDiagram';
 
 interface PnrEntryScreenProps {
@@ -88,8 +89,8 @@ const REVIEWS_LIST = [
     name: 'Rohit Verma',
     route: '12419 Gomti Exp • C4',
     quote:
-      'Hot masala chai and samosa reached my seat without stepping down at the crowded platform. Super quick!',
-    tag: 'Cafe & Snacks',
+      'Ordered Lay\'s Magic Masala, Bisleri water, and Good Day cookies right to my berth during the ANVT halt!',
+    tag: 'Snacks & Drinks',
   },
   {
     name: 'Priya Nair',
@@ -266,7 +267,7 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
     searchAbortRef.current = ctrl;
     setNtesSearching(true);
     try {
-      const res = await fetch(`/api/train/search?q=${encodeURIComponent(raw)}`, {
+      const res = await apiFetch(`/api/train/search?q=${encodeURIComponent(raw)}`, {
         signal: ctrl.signal,
       });
       const json = await res.json();
@@ -313,7 +314,7 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/pnr/${cleaned}`, {
+      const res = await apiFetch(`/api/pnr/${cleaned}`, {
         headers: { 'x-user-id': user.id },
       });
       const json = await res.json();
@@ -371,7 +372,7 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
         setLoading(true);
         setErrorMsg(null);
         try {
-          const searchRes = await fetch(`/api/train/search?q=${encodeURIComponent(q)}`);
+          const searchRes = await apiFetch(`/api/train/search?q=${encodeURIComponent(q)}`);
           const searchJson = await searchRes.json();
           const list: TrainSuggestion[] = searchJson.trains || [];
           if (list.length === 1) {
@@ -407,7 +408,7 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
       const queryParams =
         effectiveMode === 'auto' ? `date=${targetDate}` : `date=${targetDate}&exact=1`;
 
-      const res = await fetch(`/api/train/${rawCandidate}/live?${queryParams}`, {
+      const res = await apiFetch(`/api/train/${rawCandidate}/live?${queryParams}`, {
         headers: { 'x-user-id': user.id },
       });
       const json = await res.json();
@@ -463,7 +464,7 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
     }
     setFindLoading(true);
     try {
-      const res = await fetch(`/api/train/search?q=${encodeURIComponent(q.trim())}`);
+      const res = await apiFetch(`/api/train/search?q=${encodeURIComponent(q.trim())}`);
       const json = await res.json();
       setFindResults(json.trains || []);
     } catch {
@@ -484,7 +485,7 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
     setCoachError(null);
     setCoachResult(null);
     try {
-      const res = await fetch(`/api/train/${num}/live?date=${todayOpt.value}`, {
+      const res = await apiFetch(`/api/train/${num}/live?date=${todayOpt.value}`, {
         headers: { 'x-user-id': user.id },
       });
       const json = await res.json();
@@ -594,7 +595,7 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
           </p>
           <div className="inline-flex items-center gap-1.5 bg-emerald-50/95 border border-emerald-200/80 text-[#0C831F] px-2.5 py-0.5 rounded-full text-[9.5px] font-black tracking-wide shadow-2xs">
             <Users className="w-2.5 h-2.5 shrink-0" />
-            <span>1,20,000+ people checked here</span>
+            <span>1,30,000+ customers waitlisted</span>
           </div>
         </div>
 
@@ -1021,7 +1022,7 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
                 Passenger Reviews
               </p>
               <p className="text-[12.5px] font-black text-slate-900 mt-0.5">
-                Loved by 1,20,000+ Travellers
+                1,30,000+ Waitlisted Customers
               </p>
             </div>
             <div className="inline-flex items-center gap-1.5 bg-emerald-50 border border-emerald-200 text-[#0C831F] px-2.5 py-1 rounded-full text-[11px] font-black">

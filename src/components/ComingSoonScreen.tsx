@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { JourneyContext, PublicConfig, UserProfile } from '../types';
 import { openInstagramDirect } from '../lib/supabase';
+import { apiFetch } from '../lib/api';
 import { useBackHandler } from '../lib/backHandler';
 
 interface ComingSoonScreenProps {
@@ -52,7 +53,7 @@ export const ComingSoonScreen: React.FC<ComingSoonScreenProps> = ({
     if (!requested) {
       setRequested(true);
       try {
-        await fetch('/api/train-request', {
+        await apiFetch('/api/train-request', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -170,7 +171,7 @@ export const ComingSoonScreen: React.FC<ComingSoonScreenProps> = ({
           <div className="mb-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/80 backdrop-blur-xs shadow-2xs">
             <Users className="w-2.5 h-2.5 text-[#0C831F] shrink-0" />
             <span className="text-[9.5px] font-black text-slate-800 tracking-tight">
-              1,20,000+ people trusted us
+              1,30,000+ customers waitlisted
             </span>
           </div>
 

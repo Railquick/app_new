@@ -46,7 +46,7 @@ const FAQS = [
   },
   {
     q: 'What payment methods are accepted?',
-    a: 'We accept UPI and Cash on Delivery (COD) right at your berth.',
+    a: 'We accept UPI payments via Razorpay (GPay, PhonePe, Paytm, BHIM).',
   },
   {
     q: 'What items can I order on the train?',
@@ -274,11 +274,11 @@ export const ContactScreen: React.FC<ContactScreenProps> = ({
 
         <div className="rounded-[22px] bg-gradient-to-br from-amber-50/75 via-white to-white border border-amber-200/80 border-b-[3px] border-b-amber-300/70 p-3.5 shadow-2xs">
           <span className="text-[9.5px] font-black uppercase tracking-wider text-amber-700">
-            Passenger Trust
+            Waitlist Community
           </span>
-          <p className="text-[13px] font-black text-slate-900 mt-1">1,20,000+ Travellers</p>
+          <p className="text-[13px] font-black text-slate-900 mt-1">1,30,000+ Waitlisted</p>
           <p className="text-[10px] font-bold text-slate-500 mt-0.5">
-            Travel Essentials &amp; Fresh Cafe
+            Travel Essentials on Seat
           </p>
         </div>
       </div>

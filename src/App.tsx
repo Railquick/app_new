@@ -5,13 +5,15 @@ import {
   supabase,
   extractUserProfile,
   syncUserProfileToSupabase,
-  fetchUserProfilePhone,
+  fetchUserProfileDetails,
   saveUserProfilePhone,
   saveUserProfileName,
   handleOAuthRedirectUrl,
   isCapacitorNative,
   updateNativeSystemBars,
 } from './lib/supabase';
+import { trackUserEvent, syncCartToSupabase } from './lib/analytics';
+import { detectUserLocation, readCachedGrantedLocation, watchUserLocation } from './lib/location';
 import { dispatchAppBack, useBackHandler } from './lib/backHandler';
 import { computeAnvtCutoffState, isJourneyCompletedOrStale, isJourneyFinished } from './lib/anvtTimer';
 import type {
@@ -19,17 +21,22 @@ import type {
   AppTheme,
   CartItem,
   CategoryItem,
+  FeaturedSpotlightItem,
   JourneyContext,
   OrderRecord,
   ProductItem,
   PublicConfig,
   StoreSettings,
   StoreTab,
+  UserLocationInfo,
   UserProfile,
 } from './types';
 import { SplashScreen } from './components/SplashScreen';
 import { LoginScreen } from './components/LoginScreen';
+import { OnboardingScreen } from './components/OnboardingScreen';
 import { PnrEntryScreen } from './components/PnrEntryScreen';
+import { PnrQuickSheet } from './components/PnrQuickSheet';
+import { CheckTrainSheet } from './components/CheckTrainSheet';
 import { LiveStatusScreen } from './components/LiveStatusScreen';
 import { StoreHomeScreen } from './components/StoreHomeScreen';
 import { StoreClosedScreen } from './components/StoreClosedScreen';
@@ -39,15 +46,20 @@ import { CartSheet } from './components/CartSheet';
 import { AccountSheet } from './components/AccountSheet';
 import { ProductDetailSheet } from './components/ProductDetailSheet';
 import { MaintenanceScreen } from './components/MaintenanceScreen';
+import { VendorPortalScreen } from './components/VendorPortalScreen';
+import { apiFetch } from './lib/api';
+import { FALLBACK_CATEGORIES, FALLBACK_PRODUCTS } from '../server/catalogFallback';
 
 const DEFAULT_STORE: StoreSettings = {
   station_code: 'ANVT',
   station_name: 'Anand Vihar Terminal',
   is_open: true,
-  closed_message: 'The store was closed',
+  closed_message: 'Store is currently closed',
   open_hours: '06:00 AM - 11:30 PM',
-  min_free_delivery: 199,
-  delivery_fee: 19,
+  min_free_delivery: 149,
+  delivery_fee: 20,
+  discounted_delivery_fee: 5,
+  handling_fee: 5,
 };
 
 const DEFAULT_CONFIG: PublicConfig = {
@@ -55,6 +67,72 @@ const DEFAULT_CONFIG: PublicConfig = {
   support_email: 'support@railquick.in',
   support_phone: '+91 8882779769',
 };
+
+// Temporarily defer initial PNR entry until seat selection or checkout while preserving PnrEntryScreen intact.
+const DEFER_PNR_TO_CHECKOUT = true;
+
+function createBrowseJourney(): JourneyContext {
+  const todayIst = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const fmtDate = `${String(todayIst.getUTCDate()).padStart(2, '0')}-${String(
+    todayIst.getUTCMonth() + 1
+  ).padStart(2, '0')}-${todayIst.getUTCFullYear()}`;
+  return {
+    sourceType: 'browse',
+    isPnrVerified: false,
+    trainNumber: '',
+    trainName: 'RailQuick Express',
+    coach: '',
+    seatNumber: '',
+    formattedDate: fmtDate,
+    stationCode: 'ANVT',
+    serviceability: {
+      isAnvtOnRoute: true,
+      isArrivingAtAnvt: true,
+      reason: 'Verify 10-digit PNR before checkout to confirm berth delivery.',
+      anvtStopDetails: null,
+      anvtStatus: 'scheduled',
+    },
+  } as JourneyContext;
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  recoveries: number;
+}
+
+class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { hasError: false, recoveries: 0 };
+
+  static getDerivedStateFromError(err: any): Partial<ErrorBoundaryState> {
+    console.warn('[AppErrorBoundary] Transient render error recovered:', err);
+    return { hasError: true };
+  }
+
+  componentDidCatch() {
+    if (this.state.recoveries < 3) {
+      window.setTimeout(() => {
+        this.setState((prev) => ({ hasError: false, recoveries: prev.recoveries + 1 }));
+      }, 40);
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-dvh w-full bg-[#0C0F14] flex items-center justify-center p-4">
+          <div className="flex flex-col items-center gap-3 text-white/90">
+            <img
+              src="/assets/railquick-logo.png"
+              alt="RailQuick"
+              className="h-9 w-auto object-contain animate-pulse"
+            />
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export function App() {
   const [screen, setScreen] = useState<AppScreen>('splash');
@@ -65,19 +143,28 @@ export function App() {
   const [journey, setJourney] = useState<JourneyContext | null>(null);
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(DEFAULT_STORE);
   const [publicConfig, setPublicConfig] = useState<PublicConfig>(DEFAULT_CONFIG);
-  const [categories, setCategories] = useState<CategoryItem[]>([]);
-  const [products, setProducts] = useState<ProductItem[]>([]);
+  const [categories, setCategories] = useState<CategoryItem[]>(FALLBACK_CATEGORIES);
+  const [products, setProducts] = useState<ProductItem[]>(FALLBACK_PRODUCTS);
+  const [spotlights, setSpotlights] = useState<FeaturedSpotlightItem[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [cart, setCart] = useState<Record<string, CartItem>>({});
   const [storeTab, setStoreTab] = useState<StoreTab>('home');
   const [appTheme, setAppTheme] = useState<AppTheme>(() => {
     try {
-      return window.localStorage.getItem('rq_theme_v2') === 'light' ? 'light' : 'dark';
+      // Blinkit-style light home by default; an explicit Dark toggle in Profile is still respected.
+      return window.localStorage.getItem('rq_theme_v2') === 'dark' ? 'dark' : 'light';
     } catch {
-      return 'dark';
+      return 'light';
     }
   });
   const [cartOpen, setCartOpen] = useState(false);
+  const [pnrModalOpen, setPnrModalOpen] = useState(false);
+  const [checkTrainOpen, setCheckTrainOpen] = useState(false);
+  const [checkTrainMode, setCheckTrainMode] = useState<'live' | 'coach'>('live');
+  const [liveStatusJourney, setLiveStatusJourney] = useState<JourneyContext | null>(null);
+  const [userLocation, setUserLocation] = useState<UserLocationInfo | null>(() =>
+    readCachedGrantedLocation()
+  );
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const loadSavedJourney = useCallback((uid: string): JourneyContext | null => {
@@ -118,7 +205,11 @@ export function App() {
     } catch {}
   };
   const [accountOpen, setAccountOpen] = useState(false);
+  const [accountInitialTab, setAccountInitialTab] = useState<'main' | 'orders' | 'refunds'>('main');
   const [selectedProduct, setSelectedProduct] = useState<ProductItem | null>(null);
+  const [livePopup, setLivePopup] = useState<{ title: string; subtitle: string } | null>(null);
+  const [externalTrackingOrder, setExternalTrackingOrder] = useState<OrderRecord | null>(null);
+  const prevOrderStatusRef = useRef<Map<string, string>>(new Map());
 
   const screenRef = useRef(screen);
   screenRef.current = screen;
@@ -143,6 +234,13 @@ export function App() {
   };
 
   const fetchStoreStatus = useCallback(async () => {
+    if (
+      import.meta.env.DEV &&
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('closed') === '1'
+    ) {
+      return;
+    }
     try {
       const res = await fetch('/api/store-status');
       const json = await res.json();
@@ -165,20 +263,49 @@ export function App() {
       if (Array.isArray(json.products) && isNewPayload('products', json.products)) {
         setProducts(json.products);
       }
+      if (Array.isArray(json.spotlights) && isNewPayload('spotlights', json.spotlights)) {
+        setSpotlights(json.spotlights);
+      }
     } catch {}
+  }, []);
+
+  const showToastPopup = useCallback((title: string, subtitle: string) => {
+    setLivePopup({ title, subtitle });
+    setTimeout(() => setLivePopup(null), 4200);
   }, []);
 
   const fetchOrders = useCallback(async (u: UserProfile) => {
     try {
-      const res = await fetch('/api/orders', {
+      const res = await apiFetch('/api/orders', {
         headers: { 'x-user-id': u.id, 'x-user-email': u.email },
       });
       const json = await res.json();
       if (json.success && Array.isArray(json.orders) && isNewPayload('orders', json.orders)) {
-        setOrders(json.orders);
+        const nextOrders: OrderRecord[] = json.orders;
+        // Trigger live popup when any order moves from pending_vendor -> confirmed / out_for_delivery / delivered
+        for (const ord of nextOrders) {
+          const prevSt = prevOrderStatusRef.current.get(ord.order_code);
+          const curSt = String(ord.status || '').toLowerCase();
+          if (prevSt && prevSt !== curSt && curSt !== 'pending_vendor') {
+            const friendlyStatus =
+              curSt === 'confirmed'
+                ? 'Order Confirmed & Packing Started'
+                : curSt === 'out_for_delivery'
+                ? 'Runner On The Way To Your Coach'
+                : curSt === 'delivered'
+                ? 'Delivered to Your Seat'
+                : curSt.replace(/_/g, ' ').toUpperCase();
+            showToastPopup(
+              `${ord.order_code} • ${friendlyStatus}`,
+              `Live status updated for Coach ${ord.coach}, Seat ${ord.seat_number}`
+            );
+          }
+          prevOrderStatusRef.current.set(ord.order_code, curSt);
+        }
+        setOrders(nextOrders);
       }
     } catch {}
-  }, []);
+  }, [showToastPopup]);
 
   // Journey is "pinned" until the user changes it from the header, or the trip is really over.
   const clearSavedJourney = useCallback((uid?: string) => {
@@ -193,12 +320,12 @@ export function App() {
   const revalidateJourney = useCallback(async () => {
     const j = journeyRef.current;
     const u = userRef.current;
-    if (!j || !u || revalidatingRef.current) return;
+    if (!j || !u || j.sourceType !== 'pnr' || revalidatingRef.current) return;
     if (!['store_home', 'coming_soon', 'store_closed'].includes(screenRef.current)) return;
     if (Date.now() - lastJourneyResolvedAtRef.current < 3 * 60 * 1000) return;
     revalidatingRef.current = true;
     try {
-      const res = await fetch(`/api/train/${j.trainNumber}/live?date=${j.formattedDate}&exact=1`);
+      const res = await apiFetch(`/api/train/${j.trainNumber}/live?date=${j.formattedDate}&exact=1`);
       const json = await res.json();
       if (!json?.success || !json.data) return;
       const d = json.data;
@@ -214,11 +341,15 @@ export function App() {
         serviceability: d.serviceability || j.serviceability,
       };
       if (isJourneyFinished(merged)) {
-        // Trip is over -> back to the "Delivered to your seat" PNR screen for a fresh journey
         clearSavedJourney(u.id);
-        setJourney(null);
         setCart({});
-        setScreen('pnr_entry');
+        if (DEFER_PNR_TO_CHECKOUT) {
+          setJourney(createBrowseJourney());
+          setScreen('store_home');
+        } else {
+          setJourney(null);
+          setScreen('pnr_entry');
+        }
         return;
       }
       setJourney(merged);
@@ -227,6 +358,35 @@ export function App() {
       revalidatingRef.current = false;
     }
   }, [clearSavedJourney]);
+
+  // Auto-fetch user coordinates on store entry and sync genuinely granted GPS to backend profile
+  const locationRequestedRef = useRef<string>('');
+  const refreshAndSyncLocation = useCallback(
+    async (activeUser: UserProfile, activeJourney: JourneyContext | null, forceRefresh = false) => {
+      if (!activeUser?.id) return;
+      if (!forceRefresh && locationRequestedRef.current === activeUser.id) return;
+      locationRequestedRef.current = activeUser.id;
+      const loc = await detectUserLocation(forceRefresh);
+      setUserLocation(loc);
+      if (loc.permission === 'granted') {
+        setUser((prev) => (prev ? { ...prev, lastLocation: loc } : prev));
+        apiFetch('/api/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ last_location: loc }),
+        }).catch(() => {});
+      }
+      trackUserEvent({
+        user: { ...activeUser, lastLocation: loc.permission === 'granted' ? loc : activeUser.lastLocation },
+        eventType: 'location_fetched',
+        eventLabel: loc.label,
+        metadata: { permission: loc.permission, lat: loc.lat, lng: loc.lng, forced: forceRefresh },
+        journey: activeJourney,
+        location: loc,
+      });
+    },
+    []
+  );
 
   // Keep the pinned journey saved while the user is inside Store / Coming Soon
   useEffect(() => {
@@ -252,6 +412,110 @@ export function App() {
     // Fire catalog & store sync immediately in background
     fetchStoreStatus();
     fetchCatalog();
+
+    // Support direct /vendor path
+    if (typeof window !== 'undefined' && window.location.pathname === '/vendor') {
+      setScreen('vendor_portal');
+      return;
+    }
+
+    // DEV-only Chrome preview (?preview=1 | ?preview=login | ?preview=pnr | &cutoff=1)
+    const params =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const previewMode = import.meta.env.DEV && params ? params.get('preview') : null;
+    const previewCutoffLock = Boolean(import.meta.env.DEV && params?.get('cutoff') === '1');
+    const previewClosed = Boolean(import.meta.env.DEV && params?.get('closed') === '1');
+    const isDevPreview = Boolean(previewMode);
+    if (previewClosed) {
+      setStoreSettings((prev) => ({
+        ...prev,
+        is_open: false,
+        closed_message: 'Due to excess demand',
+      }));
+    }
+    if (isDevPreview) {
+      const offsetMs = previewCutoffLock ? 12 * 60 * 1000 : 2 * 3600 * 1000;
+      const now = new Date(Date.now() + offsetMs);
+      const ist = new Date(now.getTime() + 5.5 * 3600 * 1000);
+      const hh = String(ist.getUTCHours()).padStart(2, '0');
+      const mm = String(ist.getUTCMinutes()).padStart(2, '0');
+      const dep = new Date(now.getTime() + 8 * 60000);
+      const depIst = new Date(dep.getTime() + 5.5 * 3600 * 1000);
+      const depLabel = `${String(depIst.getUTCHours()).padStart(2, '0')}:${String(depIst.getUTCMinutes()).padStart(2, '0')}`;
+      const todayIst = new Date(Date.now() + 5.5 * 3600 * 1000);
+      const fmtDate = `${String(todayIst.getUTCDate()).padStart(2, '0')}-${String(todayIst.getUTCMonth() + 1).padStart(2, '0')}-${todayIst.getUTCFullYear()}`;
+      const previewVerified = Boolean(import.meta.env.DEV && params?.get('verified') === '1');
+      const mockUser: UserProfile = {
+        id: 'preview-user',
+        email: 'preview@railquick.in',
+        fullName: 'Kartik',
+        preferredName: 'Kartik',
+        avatarUrl: null,
+        phone: previewMode === 'onboarding' ? null : '+91 8882779769',
+        onboardingCompleted: previewMode !== 'onboarding',
+      };
+      if (previewMode === 'login') {
+        setScreen('login');
+      } else if (previewMode === 'onboarding') {
+        setUser(mockUser);
+        setJourney(createBrowseJourney());
+        setScreen('onboarding');
+      } else if (previewMode === 'pnr') {
+        setUser(mockUser);
+        setScreen('pnr_entry');
+      } else if (previewVerified) {
+        const verifiedJourney: JourneyContext = {
+          sourceType: 'pnr',
+          isPnrVerified: true,
+          pnr: '1234567890',
+          trainNumber: '22410',
+          trainName: 'ANVT Garib Rath',
+          coach: 'B4',
+          seatNumber: '32 (LB)',
+          travelClass: '3A',
+          dateOfJourney: fmtDate,
+          formattedDate: fmtDate,
+          boardingCode: 'CNB',
+          boardingName: 'Kanpur Central',
+          originCode: 'CNB',
+          originName: 'Kanpur Central',
+          destinationCode: 'ANVT',
+          destinationName: 'Anand Vihar Terminal',
+          chartStatus: 'Chart Prepared',
+          statusNote: 'Running on time',
+          serviceability: {
+            isAnvtOnRoute: true,
+            isArrivingAtAnvt: true,
+            reason: 'Train is scheduled to arrive at Anand Vihar Terminal (ANVT).',
+            anvtStopDetails: {
+              stnCode: 'ANVT',
+              stnName: 'Anand Vihar Terminal',
+              arrival: `${hh}:${mm}`,
+              departure: depLabel,
+              halt: '8 min',
+            },
+            anvtStatus: 'upcoming',
+          },
+          routeStations: [
+            { stnCode: 'CNB', stnName: 'Kanpur Central', arrival: 'SRC', departure: '20:40', halt: '10 min', day: '1' },
+            { stnCode: 'ANVT', stnName: 'Anand Vihar Terminal', arrival: `${hh}:${mm}`, departure: depLabel, halt: '8 min', day: '1' },
+          ],
+          timeline: [],
+        };
+        setUser(mockUser);
+        setJourney(verifiedJourney);
+        fetchOrders(mockUser);
+        refreshAndSyncLocation(mockUser, verifiedJourney);
+        setScreen('store_home');
+      } else {
+        const browseJ = createBrowseJourney();
+        setUser(mockUser);
+        setJourney(browseJ);
+        fetchOrders(mockUser);
+        refreshAndSyncLocation(mockUser, browseJ);
+        setScreen('store_home');
+      }
+    }
 
     // Handle web OAuth error params if redirected back with an error
     if (!isCapacitorNative() && typeof window !== 'undefined') {
@@ -281,7 +545,7 @@ export function App() {
     // Every app launch starts cleanly on the animated RailQuick logo splash (1.4s reveal)
     Promise.all([supabase.auth.getSession(), new Promise((r) => setTimeout(r, 1400))]).then(
       async ([sessionRes]) => {
-        if (!mounted) return;
+        if (!mounted || isDevPreview) return;
         let sessionUser = extractUserProfile(sessionRes.data?.session?.user);
         // On web OAuth return (?code=...), wait briefly for detectSessionInUrl PKCE exchange if still in flight
         if (!sessionUser && hasWebOAuthCallback) {
@@ -294,21 +558,86 @@ export function App() {
         }
         if (!mounted) return;
         if (sessionUser) {
-          setUser(sessionUser);
-          const restored = loadSavedJourney(sessionUser.id);
-          if (restored) {
-            setJourney(restored);
-            setScreen(restored.serviceability?.isArrivingAtAnvt ? 'store_home' : 'coming_soon');
-            setTimeout(() => revalidateJourney(), 1200);
+          // Check local + Supabase profile onboarding state & backend profile before routing
+          const details = await fetchUserProfileDetails(sessionUser.id);
+          let serverProfile: any = null;
+          try {
+            const pRes = await apiFetch('/api/profile');
+            const pJson = await pRes.json();
+            if (pJson?.success && pJson.profile) serverProfile = pJson.profile;
+          } catch {}
+
+          if (serverProfile?.is_blocked) {
+            await supabase.auth.signOut().catch(() => {});
+            setUser(null);
+            setJourney(null);
+            setScreen('login');
+            return;
+          }
+
+          const resolvedName =
+            serverProfile?.preferred_name ||
+            details.preferredName ||
+            serverProfile?.full_name ||
+            sessionUser.fullName;
+          const resolvedPhone = serverProfile?.phone || details.phone || sessionUser.phone || null;
+          const digits = String(resolvedPhone || '').replace(/\D/g, '');
+          const isOnboarded =
+            Boolean(serverProfile?.onboarding_completed || details.onboardingCompleted) &&
+            digits.length >= 10 &&
+            Boolean(resolvedName);
+
+          const hydratedUser: UserProfile = {
+            ...sessionUser,
+            fullName: resolvedName,
+            preferredName: serverProfile?.preferred_name || details.preferredName || sessionUser.preferredName,
+            phone: resolvedPhone,
+            onboardingCompleted: isOnboarded,
+            allowOrdering: serverProfile?.allow_ordering ?? details.allowOrdering ?? true,
+            vipPriority: serverProfile?.vip_priority ?? details.vipPriority ?? false,
+            customDeliveryFee:
+              typeof serverProfile?.custom_delivery_fee === 'number'
+                ? serverProfile.custom_delivery_fee
+                : details.customDeliveryFee ?? null,
+            customMinOrder:
+              typeof serverProfile?.custom_min_order === 'number'
+                ? serverProfile.custom_min_order
+                : details.customMinOrder ?? null,
+            callStatus: serverProfile?.call_status ?? null,
+            adminNotes: serverProfile?.admin_notes ?? null,
+          };
+          setUser(hydratedUser);
+
+          const restored = loadSavedJourney(hydratedUser.id);
+          const nextJourney =
+            restored && restored.sourceType === 'pnr'
+              ? { ...restored, isPnrVerified: true }
+              : DEFER_PNR_TO_CHECKOUT
+              ? createBrowseJourney()
+              : null;
+
+          if (nextJourney) {
+            setJourney(nextJourney);
+          }
+
+          if (!isOnboarded) {
+            setScreen('onboarding');
+          } else if (nextJourney) {
+            setScreen(
+              nextJourney.serviceability?.isArrivingAtAnvt || nextJourney.sourceType === 'browse'
+                ? 'store_home'
+                : 'coming_soon'
+            );
+            refreshAndSyncLocation(hydratedUser, nextJourney);
+            if (nextJourney.sourceType === 'pnr') {
+              setTimeout(() => revalidateJourney(), 1200);
+            }
           } else {
             setScreen('pnr_entry');
           }
-          // Hydrate secondary user metadata in background without stalling UI transition
-          syncUserProfileToSupabase(sessionUser);
-          fetchUserProfilePhone(sessionUser.id).then((phone) => {
-            if (phone) setUser((prev) => (prev ? { ...prev, phone } : prev));
-          });
-          fetchOrders(sessionUser);
+
+          syncUserProfileToSupabase(hydratedUser);
+          fetchOrders(hydratedUser);
         } else {
           setScreen('login');
         }
@@ -316,18 +645,97 @@ export function App() {
     );
 
     let syncedUserKey = '';
-    const hydrateUserSessionFast = (rawUser: any) => {
+    const hydrateUserSessionFast = async (rawUser: any) => {
       const u = extractUserProfile(rawUser);
       if (!u) return;
-      setUser(u);
-      if (screenRef.current === 'login' || screenRef.current === 'splash') {
-        const restored = loadSavedJourney(u.id);
-        if (restored) {
-          setJourney(restored);
-          setScreen(restored.serviceability?.isArrivingAtAnvt ? 'store_home' : 'coming_soon');
-        } else {
-          setScreen('pnr_entry');
+      if (syncedUserKey !== u.id) {
+        syncedUserKey = u.id;
+        const details = await fetchUserProfileDetails(u.id);
+        let serverProfile: any = null;
+        try {
+          const pRes = await apiFetch('/api/profile');
+          const pJson = await pRes.json();
+          if (pJson?.success && pJson.profile) serverProfile = pJson.profile;
+        } catch {}
+
+        if (serverProfile?.is_blocked) {
+          await supabase.auth.signOut().catch(() => {});
+          setUser(null);
+          setJourney(null);
+          setScreen('login');
+          return;
         }
+
+        const resolvedName =
+          serverProfile?.preferred_name ||
+          details.preferredName ||
+          serverProfile?.full_name ||
+          u.fullName;
+        const resolvedPhone = serverProfile?.phone || details.phone || u.phone || null;
+        const digits = String(resolvedPhone || '').replace(/\D/g, '');
+        const isOnboarded =
+          Boolean(serverProfile?.onboarding_completed || details.onboardingCompleted) &&
+          digits.length >= 10 &&
+          Boolean(resolvedName);
+
+        const validSavedLoc =
+          serverProfile?.last_location?.permission === 'granted' &&
+          serverProfile?.last_location?.label &&
+          serverProfile.last_location.label !== 'Express Seat Delivery'
+            ? (serverProfile.last_location as UserLocationInfo)
+            : undefined;
+        if (validSavedLoc) {
+          setUserLocation((prev) => prev || validSavedLoc);
+        }
+
+        const hydratedUser: UserProfile = {
+          ...u,
+          fullName: resolvedName,
+          preferredName: serverProfile?.preferred_name || details.preferredName || u.preferredName,
+          phone: resolvedPhone,
+          onboardingCompleted: isOnboarded,
+          lastLocation: validSavedLoc,
+          allowOrdering: serverProfile?.allow_ordering ?? details.allowOrdering ?? true,
+          vipPriority: serverProfile?.vip_priority ?? details.vipPriority ?? false,
+          customDeliveryFee:
+            typeof serverProfile?.custom_delivery_fee === 'number'
+              ? serverProfile.custom_delivery_fee
+              : details.customDeliveryFee ?? null,
+          customMinOrder:
+            typeof serverProfile?.custom_min_order === 'number'
+              ? serverProfile.custom_min_order
+              : details.customMinOrder ?? null,
+          callStatus: serverProfile?.call_status ?? null,
+          adminNotes: serverProfile?.admin_notes ?? null,
+        };
+        setUser(hydratedUser);
+        if (screenRef.current === 'login' || screenRef.current === 'splash') {
+          const restored = loadSavedJourney(hydratedUser.id);
+          const nextJourney =
+            restored && restored.sourceType === 'pnr'
+              ? { ...restored, isPnrVerified: true }
+              : DEFER_PNR_TO_CHECKOUT
+              ? createBrowseJourney()
+              : null;
+          if (nextJourney) setJourney(nextJourney);
+
+          if (!isOnboarded) {
+            setScreen('onboarding');
+          } else if (nextJourney) {
+            setScreen(
+              nextJourney.serviceability?.isArrivingAtAnvt || nextJourney.sourceType === 'browse'
+                ? 'store_home'
+                : 'coming_soon'
+            );
+            refreshAndSyncLocation(hydratedUser, nextJourney);
+          } else {
+            setScreen('pnr_entry');
+          }
+        }
+        syncUserProfileToSupabase(hydratedUser);
+        fetchOrders(hydratedUser);
+      } else {
+        setUser(u);
       }
       // Clean ?code=... query param from Web browser URL cleanly after login
       if (!isCapacitorNative() && typeof window !== 'undefined' && window.location.search.includes('code=')) {
@@ -335,17 +743,10 @@ export function App() {
           window.history.replaceState({}, document.title, window.location.pathname || '/');
         } catch {}
       }
-      if (syncedUserKey !== u.id) {
-        syncedUserKey = u.id;
-        syncUserProfileToSupabase(u);
-        fetchUserProfilePhone(u.id).then((phone) => {
-          if (phone) setUser((prev) => (prev ? { ...prev, phone } : prev));
-        });
-        fetchOrders(u);
-      }
     };
 
     const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (isDevPreview) return;
       const u = extractUserProfile(session?.user);
       if (u) {
         // Never interrupt Splash reveal animation on INITIAL_SESSION — let getSession() Promise complete 2.35s splash cleanly
@@ -419,6 +820,7 @@ export function App() {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'store_settings' },
         (payload) => {
+          if (isDevPreview) return;
           const row = payload.new as StoreSettings | undefined;
           if (row && row.station_code === 'ANVT') {
             setStoreSettings(row);
@@ -448,9 +850,46 @@ export function App() {
       )
       .on(
         'postgres_changes',
+        { event: '*', schema: 'public', table: 'featured_spotlights' },
+        () => {
+          fetchCatalog();
+        }
+      )
+      .on(
+        'postgres_changes',
         { event: '*', schema: 'public', table: 'orders' },
         () => {
           if (userRef.current) fetchOrders(userRef.current);
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'profiles' },
+        (payload) => {
+          const updated = payload.new as any;
+          if (!updated || !userRef.current || updated.id !== userRef.current.id) return;
+          if (updated.is_blocked) {
+            supabase.auth.signOut().catch(() => {});
+            setUser(null);
+            setJourney(null);
+            setScreen('login');
+            return;
+          }
+          setUser((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  allowOrdering: updated.allow_ordering ?? true,
+                  vipPriority: updated.vip_priority ?? false,
+                  customDeliveryFee:
+                    typeof updated.custom_delivery_fee === 'number' ? updated.custom_delivery_fee : null,
+                  customMinOrder:
+                    typeof updated.custom_min_order === 'number' ? updated.custom_min_order : null,
+                  callStatus: updated.call_status ?? null,
+                  adminNotes: updated.admin_notes ?? null,
+                }
+              : prev
+          );
         }
       )
       .subscribe();
@@ -499,6 +938,48 @@ export function App() {
       capResumeHandle?.remove().catch(() => {});
     };
   }, [fetchCatalog, fetchOrders, fetchStoreStatus, revalidateJourney]);
+
+  // Continuous live GPS watcher while browsing store_home (Zomato/Blinkit-style auto-updating location)
+  const lastLiveLocationLabelRef = useRef<string>('');
+  useEffect(() => {
+    if (screen !== 'store_home' || !user?.id) return;
+    const stopWatch = watchUserLocation((loc) => {
+      setUserLocation(loc);
+      setUser((prev) => (prev ? { ...prev, lastLocation: loc } : prev));
+      if (loc.label && loc.label !== lastLiveLocationLabelRef.current) {
+        lastLiveLocationLabelRef.current = loc.label;
+        apiFetch('/api/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ last_location: loc }),
+        }).catch(() => {});
+        trackUserEvent({
+          user: { ...user, lastLocation: loc },
+          eventType: 'location_updated',
+          eventLabel: loc.label,
+          metadata: { permission: loc.permission, lat: loc.lat, lng: loc.lng },
+          journey,
+          location: loc,
+        });
+      }
+    });
+    return stopWatch;
+  }, [screen, user?.id]);
+
+  // Track every screen visit ("screen_view") with IST timestamp on the server
+  const lastTrackedScreenRef = useRef<string>('');
+  useEffect(() => {
+    if (!user?.id || !screen || screen === 'splash') return;
+    if (lastTrackedScreenRef.current === screen) return;
+    lastTrackedScreenRef.current = screen;
+    trackUserEvent({
+      user,
+      eventType: 'screen_view',
+      eventLabel: screen,
+      journey,
+      location: userLocation,
+    });
+  }, [screen, user?.id, journey, userLocation]);
 
   // Keep native Android status/navigation bars matched to active theme, hero slide & screen all the way to the top edge
   useEffect(() => {
@@ -632,17 +1113,18 @@ export function App() {
   };
 
   const handleRefreshLiveStatus = async () => {
-    if (!journey?.trainNumber) return;
+    const activeTarget = liveStatusJourney || journey;
+    if (!activeTarget?.trainNumber) return;
     try {
-      const res = await fetch(
-        `/api/train/${journey.trainNumber}/live?date=${journey.formattedDate}&exact=1`
+      const res = await apiFetch(
+        `/api/train/${activeTarget.trainNumber}/live?date=${activeTarget.formattedDate}&exact=1`
       );
       const json = await res.json();
       if (json.success && json.data) {
         const d = json.data;
-        setJourney((prev) => {
+        const mergeFields = (prev: JourneyContext | null): JourneyContext | null => {
           if (!prev) return prev;
-          const updated: JourneyContext = {
+          return {
             ...prev,
             statusNote: d.statusNote,
             lastUpdate: d.lastUpdate,
@@ -653,15 +1135,50 @@ export function App() {
             coachPosition: d.coachPosition ?? prev.coachPosition,
             serviceability: d.serviceability || prev.serviceability,
           };
-          persistJourney(user?.id, updated);
-          return updated;
-        });
+        };
+        if (liveStatusJourney) {
+          setLiveStatusJourney((prev) => mergeFields(prev));
+        } else {
+          setJourney((prev) => {
+            const updated = mergeFields(prev);
+            if (updated && updated.sourceType === 'pnr') persistJourney(user?.id, updated);
+            return updated;
+          });
+        }
       }
     } catch {}
   };
 
-  // Users can always prepare their cart even if store is currently closed (checkout handles lock cleanly!)
-  const handleAddToCart = (product: ProductItem, preferences?: string[], note?: string) => {
+  const handleRunAnvtTestCase = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/test-case/anvt', { method: 'POST' });
+      const json = await res.json();
+      if (json.success && json.order) {
+        prevOrderStatusRef.current.set(json.order.order_code, json.order.status);
+        setOrders((prev) => [json.order, ...prev.filter((o) => o.order_code !== json.order.order_code)]);
+        showToastPopup(
+          `Order ${json.order.order_code} Received`,
+          `Queued cleanly at ANVT for Coach ${json.order.coach}, Seat ${json.order.seat_number}`
+        );
+      }
+    } catch {}
+  }, [showToastPopup]);
+
+  // Live debounced cart sync to Supabase `cart_sessions` tagged by customer name & phone
+  useEffect(() => {
+    if (!user) return;
+    const timer = window.setTimeout(() => {
+      syncCartToSupabase({
+        user,
+        cart,
+        journey,
+        location: userLocation,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [cart, user, journey, userLocation]);
+
+  const handleAddToCart = (product: ProductItem) => {
     setCart((prev) => {
       const existing = prev[product.id];
       return {
@@ -669,21 +1186,16 @@ export function App() {
         [product.id]: {
           product,
           quantity: existing ? existing.quantity + 1 : 1,
-          preferences: preferences ?? existing?.preferences,
-          note: note ?? existing?.note,
         },
       };
     });
-  };
-
-  const handleUpdateCartPreferences = (productId: string, preferences: string[], note: string) => {
-    setCart((prev) => {
-      const existing = prev[productId];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [productId]: { ...existing, preferences, note },
-      };
+    trackUserEvent({
+      user,
+      eventType: 'cart_add',
+      eventLabel: product.name,
+      metadata: { product_id: product.id, price: product.price, category_id: product.category_id },
+      journey,
+      location: userLocation,
     });
   };
 
@@ -693,6 +1205,7 @@ export function App() {
   };
 
   const handleRemoveFromCart = (productId: string) => {
+    const target = cart[productId]?.product;
     setCart((prev) => {
       const existing = prev[productId];
       if (!existing) return prev;
@@ -706,6 +1219,66 @@ export function App() {
         [productId]: { ...existing, quantity: existing.quantity - 1 },
       };
     });
+    if (target) {
+      trackUserEvent({
+        user,
+        eventType: 'cart_remove',
+        eventLabel: target.name,
+        metadata: { product_id: target.id },
+        journey,
+        location: userLocation,
+      });
+    }
+  };
+
+  const handleCompleteOnboarding = async (chosenName: string, phoneTenDigits: string) => {
+    if (!user) return { ok: false, error: 'Not signed in' };
+    const nameRes = await saveUserProfileName(user, chosenName);
+    if (!nameRes.ok) return { ok: false, error: nameRes.error };
+    const updatedProfile: UserProfile = {
+      ...user,
+      fullName: nameRes.name,
+      preferredName: nameRes.name,
+    };
+    const phoneRes = await saveUserProfilePhone(updatedProfile, phoneTenDigits);
+    if (!phoneRes.ok) return { ok: false, error: phoneRes.error };
+
+    try {
+      window.localStorage.setItem(`rq_onboarded_${user.id}`, '1');
+    } catch {}
+
+    const completedUser: UserProfile = {
+      ...updatedProfile,
+      phone: phoneRes.phone,
+      onboardingCompleted: true,
+    };
+    setUser(completedUser);
+
+    apiFetch('/api/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preferred_name: nameRes.name,
+        full_name: nameRes.name,
+        phone: phoneRes.phone,
+        onboarding_completed: true,
+      }),
+    }).catch(() => {});
+
+    const browseJourney = journey || createBrowseJourney();
+    if (!journey) setJourney(browseJourney);
+
+    trackUserEvent({
+      user: completedUser,
+      eventType: 'onboarding_completed',
+      eventLabel: nameRes.name,
+      metadata: { phone: phoneRes.phone },
+      journey: browseJourney,
+    });
+
+    setScreen('store_home');
+    refreshAndSyncLocation(completedUser, browseJourney, true);
+    return { ok: true };
   };
 
   const handleSaveProfile = async (name: string, phone: string) => {
@@ -714,7 +1287,24 @@ export function App() {
     if (!phoneRes.ok) return { ok: false, error: phoneRes.error };
     const nameRes = await saveUserProfileName(user, name);
     if (!nameRes.ok) return { ok: false, error: nameRes.error };
-    setUser((prev) => (prev ? { ...prev, phone: phoneRes.phone, fullName: nameRes.name } : prev));
+    const updatedUser: UserProfile = {
+      ...user,
+      phone: phoneRes.phone,
+      fullName: nameRes.name,
+      preferredName: nameRes.name,
+      onboardingCompleted: true,
+    };
+    setUser(updatedUser);
+    apiFetch('/api/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preferred_name: nameRes.name,
+        full_name: nameRes.name,
+        phone: phoneRes.phone,
+        onboarding_completed: true,
+      }),
+    }).catch(() => {});
     return { ok: true };
   };
 
@@ -727,17 +1317,60 @@ export function App() {
     setScreen('login');
   };
 
-  if (!isCapacitorNative()) {
+  // Show Maintenance screen only in non-native production web builds (never block local DEV).
+  if (import.meta.env.PROD && !isCapacitorNative()) {
     return <MaintenanceScreen />;
   }
 
   return (
-    <div className="min-h-dvh w-full bg-[#080A0E] flex justify-center">
-      <div className="w-full max-w-[430px] min-h-dvh relative shadow-[0_0_60px_rgba(0,0,0,0.65)] overflow-x-hidden bg-white">
+    <AppErrorBoundary>
+      <div className="min-h-dvh w-full bg-[#080A0E] flex justify-center overflow-x-clip">
+        <div className="w-full max-w-[430px] min-h-dvh relative shadow-[0_0_60px_rgba(0,0,0,0.65)] overflow-x-clip bg-white">
+        {/* Live Vendor / Supabase Confirmation Popup Toast */}
+        <AnimatePresence>
+          {livePopup && (
+            <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[80] w-[calc(100%-32px)] max-w-[398px] rounded-2xl bg-[#06341A] border border-emerald-400/50 text-white px-4 py-3 shadow-2xl">
+              <p className="text-xs font-black text-[#4ADE80]">{livePopup.title}</p>
+              <p className="text-[11px] font-semibold text-white/90 mt-0.5">{livePopup.subtitle}</p>
+            </div>
+          )}
+        </AnimatePresence>
+
         <AnimatePresence mode="wait">
+          {screen === 'vendor_portal' && (
+            <VendorPortalScreen
+              key="vendor_portal"
+              onBackToCustomer={(confirmedOrder) => {
+                if (confirmedOrder) {
+                  prevOrderStatusRef.current.set(confirmedOrder.order_code, confirmedOrder.status);
+                  setOrders((prev) => [
+                    confirmedOrder,
+                    ...prev.filter((o) => o.order_code !== confirmedOrder.order_code),
+                  ]);
+                  setExternalTrackingOrder(confirmedOrder);
+                  setStoreTab('orders');
+                  showToastPopup(
+                    `Vendor Confirmed ${confirmedOrder.order_code}!`,
+                    `Redirected to live Blinkit tracking • Coach ${confirmedOrder.coach}, Seat ${confirmedOrder.seat_number}`
+                  );
+                }
+                setScreen(journey ? 'store_home' : user ? 'pnr_entry' : 'login');
+              }}
+            />
+          )}
+
           {screen === 'splash' && <SplashScreen key="splash" />}
 
           {screen === 'login' && <LoginScreen key="login" />}
+
+          {screen === 'onboarding' && user && (
+            <OnboardingScreen
+              key="onboarding"
+              user={user}
+              theme={appTheme}
+              onComplete={handleCompleteOnboarding}
+            />
+          )}
 
           {screen === 'pnr_entry' && user && (
             <PnrEntryScreen
@@ -751,15 +1384,24 @@ export function App() {
             />
           )}
 
-          {screen === 'live_status' && journey && (
+          {screen === 'live_status' && (liveStatusJourney || journey) && (
             <LiveStatusScreen
               key="live_status"
-              journey={journey}
-              onBack={() => setScreen(liveReturnScreen)}
+              journey={(liveStatusJourney || journey)!}
+              onBack={() => {
+                setLiveStatusJourney(null);
+                setScreen(liveReturnScreen);
+              }}
               onRefresh={handleRefreshLiveStatus}
               onOrderNow={() => {
-                lastJourneyResolvedAtRef.current = Date.now();
-                routeJourneyToOrderingOrFallback(journey);
+                const targetJ = liveStatusJourney || journey!;
+                setLiveStatusJourney(null);
+                if (targetJ.serviceability?.isArrivingAtAnvt) {
+                  setScreen('store_home');
+                } else {
+                  setPnrModalOpen(true);
+                  setScreen('store_home');
+                }
               }}
             />
           )}
@@ -769,33 +1411,119 @@ export function App() {
               key="store_home"
               theme={appTheme}
               user={user}
+              userLocation={userLocation}
               journey={journey}
               storeSettings={storeSettings}
               anvtCutoff={anvtCutoff}
               categories={categories}
               products={products}
+              spotlights={spotlights}
               cart={cart}
               orders={orders}
               activeTab={storeTab}
-              onTabChange={setStoreTab}
+              onTabChange={(tab) => {
+                setStoreTab(tab);
+                trackUserEvent({
+                  user,
+                  eventType: 'tab_switch',
+                  eventLabel: tab,
+                  journey,
+                  location: userLocation,
+                });
+              }}
               onAddToCart={handleAddToCart}
               onRemoveFromCart={handleRemoveFromCart}
-              onSelectProduct={(p) => setSelectedProduct(p)}
-              onOpenCart={() => setCartOpen(true)}
-              isCheckoutOpen={cartOpen || accountOpen}
-              onOpenAccount={() => setAccountOpen(true)}
+              onSelectProduct={(p) => {
+                setSelectedProduct(p);
+                trackUserEvent({
+                  user,
+                  eventType: 'product_view',
+                  eventLabel: p.name,
+                  metadata: { product_id: p.id, price: p.price },
+                  journey,
+                  location: userLocation,
+                });
+              }}
+              onOpenCart={() => {
+                setCartOpen(true);
+                trackUserEvent({
+                  user,
+                  eventType: 'checkout_opened',
+                  eventLabel: `Cart items: ${Object.values(cart).reduce((s, c) => s + c.quantity, 0)}`,
+                  journey,
+                  location: userLocation,
+                });
+              }}
+              isCheckoutOpen={cartOpen || accountOpen || pnrModalOpen || checkTrainOpen}
+              onOpenPnrModal={() => setPnrModalOpen(true)}
+              onOpenCheckTrain={(mode) => {
+                const resolvedMode = mode === 'coach' ? 'coach' : 'live';
+                setCheckTrainMode(resolvedMode);
+                setCheckTrainOpen(true);
+                trackUserEvent({
+                  user,
+                  eventType: resolvedMode === 'coach' ? 'coach_order_open' : 'check_train_open',
+                  eventLabel: journey.trainNumber || 'quick_tools',
+                  journey,
+                  location: userLocation,
+                });
+              }}
+              onRefreshLocation={() => {
+                if (user) refreshAndSyncLocation(user, journey, true);
+              }}
+              onTrackBehavior={(eventType, label, meta) =>
+                trackUserEvent({
+                  user,
+                  eventType,
+                  eventLabel: label,
+                  metadata: meta,
+                  journey,
+                  location: userLocation,
+                })
+              }
+              onOpenAccount={(tab?: 'main' | 'orders' | 'refunds') => {
+                setAccountInitialTab(tab || 'main');
+                setAccountOpen(true);
+                trackUserEvent({
+                  user,
+                  eventType: 'account_open',
+                  eventLabel: tab || 'main',
+                  journey,
+                  location: userLocation,
+                });
+              }}
               onOpenContact={() => navigateWithHistory('contact')}
               onOrderUpdated={handleOrderUpdated}
+              externalTrackingOrder={externalTrackingOrder}
+              onClearExternalTracking={() => setExternalTrackingOrder(null)}
               onHeaderColorChange={setActiveTopColor}
               onSwitchTrain={() => {
-                persistJourney(user?.id, null);
-                setScreen('pnr_entry');
+                setPnrModalOpen(true);
+                trackUserEvent({
+                  user,
+                  eventType: 'pnr_modal_opened',
+                  eventLabel: 'switch_train',
+                  journey,
+                  location: userLocation,
+                });
               }}
               onUpdateSeat={(coach, seat) =>
                 setJourney((prev) => {
                   if (!prev) return prev;
                   const upd = { ...prev, coach, seatNumber: seat };
-                  persistJourney(user?.id, upd);
+                  if (upd.sourceType === 'pnr') persistJourney(user?.id, upd);
+                  apiFetch('/api/profile', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ last_coach: coach, last_seat: seat }),
+                  }).catch(() => {});
+                  trackUserEvent({
+                    user,
+                    eventType: 'seat_updated',
+                    eventLabel: `${coach} • ${seat}`,
+                    journey: upd,
+                    location: userLocation,
+                  });
                   return upd;
                 })
               }
@@ -846,7 +1574,7 @@ export function App() {
           )}
         </AnimatePresence>
 
-        {/* Modals: Cart & Account */}
+        {/* Modals: Cart, PNR Gate, Live Train Check, Product Detail & Account */}
         {user && journey && (
           <CartSheet
             theme={appTheme}
@@ -861,6 +1589,7 @@ export function App() {
               navigateWithHistory('contact');
             }}
             user={user}
+            userLocation={userLocation}
             journey={journey}
             storeSettings={storeSettings}
             anvtCutoff={anvtCutoff}
@@ -876,12 +1605,37 @@ export function App() {
             onAddProduct={handleAddToCart}
             onAdd={handleAddById}
             onRemove={handleRemoveFromCart}
-            onUpdatePreferences={handleUpdateCartPreferences}
+            onRequestPnrVerify={() => setPnrModalOpen(true)}
+            onSavePhone={async (digits) => {
+              if (!user) return { ok: false, error: 'Not signed in' };
+              const res = await saveUserProfilePhone(user, digits);
+              if (res.ok) {
+                setUser((prev) => (prev ? { ...prev, phone: res.phone } : prev));
+                apiFetch('/api/profile', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ phone: res.phone }),
+                }).catch(() => {});
+              }
+              return res;
+            }}
             onUpdateSeat={(coach, seat) =>
               setJourney((prev) => {
                 if (!prev) return prev;
                 const upd = { ...prev, coach, seatNumber: seat };
-                persistJourney(user?.id, upd);
+                if (upd.sourceType === 'pnr') persistJourney(user?.id, upd);
+                apiFetch('/api/profile', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ last_coach: coach, last_seat: seat }),
+                }).catch(() => {});
+                trackUserEvent({
+                  user,
+                  eventType: 'seat_updated',
+                  eventLabel: `${coach} • ${seat}`,
+                  journey: upd,
+                  location: userLocation,
+                });
                 return upd;
               })
             }
@@ -898,26 +1652,103 @@ export function App() {
         )}
 
         {user && (
+          <PnrQuickSheet
+            open={pnrModalOpen}
+            theme={appTheme}
+            user={user}
+            currentJourney={journey}
+            onClose={() => setPnrModalOpen(false)}
+            onTrackEvent={(eventType, label, meta) =>
+              trackUserEvent({
+                user,
+                eventType,
+                eventLabel: label,
+                metadata: meta,
+                journey,
+                location: userLocation,
+              })
+            }
+            onPnrVerified={(verifiedJ) => {
+              lastJourneyResolvedAtRef.current = Date.now();
+              setJourney(verifiedJ);
+              persistJourney(user.id, verifiedJ);
+              fetchStoreStatus();
+              apiFetch('/api/profile', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  last_pnr: verifiedJ.pnr || null,
+                  last_train_no: verifiedJ.trainNumber || null,
+                  last_train_name: verifiedJ.trainName || null,
+                  last_coach: verifiedJ.coach || null,
+                  last_seat: verifiedJ.seatNumber || null,
+                }),
+              }).catch(() => {});
+              trackUserEvent({
+                user,
+                eventType: 'pnr_verified',
+                eventLabel: `${verifiedJ.pnr} • #${verifiedJ.trainNumber}`,
+                journey: verifiedJ,
+                location: userLocation,
+              });
+              showToastPopup(
+                `PNR ${verifiedJ.pnr} Verified`,
+                `#${verifiedJ.trainNumber} • Coach ${verifiedJ.coach}, Seat ${verifiedJ.seatNumber} confirmed!`
+              );
+            }}
+            onViewLiveStatus={(verifiedJ) => {
+              setLiveStatusJourney(verifiedJ);
+              navigateToLiveStatus('store_home');
+            }}
+          />
+        )}
+
+        {user && (
+          <CheckTrainSheet
+            open={checkTrainOpen}
+            theme={appTheme}
+            user={user}
+            verifiedJourney={journey?.sourceType === 'pnr' ? journey : null}
+            initialMode={checkTrainMode}
+            onClose={() => setCheckTrainOpen(false)}
+            onTrackEvent={(eventType, label, meta) =>
+              trackUserEvent({
+                user,
+                eventType,
+                eventLabel: label,
+                metadata: meta,
+                journey,
+                location: userLocation,
+              })
+            }
+            onTrainResolved={(liveJ) => {
+              setLiveStatusJourney(liveJ);
+              navigateToLiveStatus('store_home');
+            }}
+          />
+        )}
+
+        {user && (
           <ProductDetailSheet
             product={selectedProduct}
             quantity={selectedProduct ? cart[selectedProduct.id]?.quantity || 0 : 0}
-            savedPreferences={selectedProduct ? cart[selectedProduct.id]?.preferences : undefined}
-            savedNote={selectedProduct ? cart[selectedProduct.id]?.note : undefined}
-            isCafe={selectedProduct?.mode === 'cafe'}
             theme={appTheme}
             storeOpen={storeSettings.is_open}
             isOrderingClosed={anvtCutoff.isOrderingClosed}
             onClose={() => setSelectedProduct(null)}
             onAdd={handleAddToCart}
             onRemove={handleRemoveFromCart}
-            onUpdatePreferences={handleUpdateCartPreferences}
           />
         )}
 
         {user && (
           <AccountSheet
             open={accountOpen}
-            onClose={() => setAccountOpen(false)}
+            initialSubView={accountInitialTab}
+            onClose={() => {
+              setAccountOpen(false);
+              setAccountInitialTab('main');
+            }}
             theme={appTheme}
             allowThemeToggle={true}
             onToggleTheme={handleToggleTheme}
@@ -927,21 +1758,26 @@ export function App() {
             ordersCount={orders.length}
             publicConfig={publicConfig}
             onSaveProfile={handleSaveProfile}
+            onTrackOrder={(ord) => {
+              setAccountOpen(false);
+              setExternalTrackingOrder(ord);
+              setScreen('store_home');
+            }}
             onViewOrders={() => {
-              if (journey?.serviceability?.isArrivingAtAnvt) {
-                setStoreTab('orders');
-                setScreen('store_home');
-              } else {
-                setScreen('pnr_entry');
-              }
+              setStoreTab('orders');
+              setScreen('store_home');
             }}
             onViewLiveStatus={() => {
-              if (journey) navigateToLiveStatus(screen);
-              else setScreen('pnr_entry');
+              if (journey && journey.sourceType === 'pnr') navigateToLiveStatus(screen);
+              else setCheckTrainOpen(true);
             }}
             onSwitchTrain={() => {
-              persistJourney(user?.id, null);
-              setScreen('pnr_entry');
+              if (DEFER_PNR_TO_CHECKOUT) {
+                setPnrModalOpen(true);
+              } else {
+                persistJourney(user?.id, null);
+                setScreen('pnr_entry');
+              }
             }}
             onOpenContact={() => navigateWithHistory('contact')}
             onSignOut={handleSignOut}
@@ -949,6 +1785,7 @@ export function App() {
         )}
       </div>
     </div>
+    </AppErrorBoundary>
   );
 }
 

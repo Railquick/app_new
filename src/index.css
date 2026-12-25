@@ -21,12 +21,13 @@
   }
 
   html,
-  body {
+  body,
+  #root {
     margin: 0;
     width: 100%;
     max-width: 100vw;
     background: #080A0E;
-    overscroll-behavior: none;
+    overscroll-behavior: contain;
     touch-action: manipulation;
     overflow-x: clip;
     user-select: none;
@@ -39,6 +40,7 @@
   select {
     user-select: text;
     -webkit-user-select: text;
+    touch-action: manipulation;
     max-width: 100%;
   }
 }
@@ -121,5 +123,216 @@
   .rq-hero-drift {
     animation: none;
     transform: scale(1.04);
+  }
+}
+
+/* Blinkit-style entrance: cards/sections fade + rise once when they scroll in */
+@keyframes rqFadeUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.rq-fade-up {
+  animation: rqFadeUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ADD -> stepper pop (springy, GPU transform only) */
+@keyframes rqPop {
+  0% {
+    transform: scale(0.88);
+  }
+  55% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.rq-pop {
+  animation: rqPop 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Autoplay progress fill for offer-banner bars (matches 4.5s slide timer) */
+@keyframes rqProgress {
+  from {
+    width: 0%;
+  }
+  to {
+    width: 100%;
+  }
+}
+.rq-progress-fill {
+  animation: rqProgress 4.5s linear forwards;
+}
+
+/* Gentle float for hero product tiles */
+@keyframes rqFloaty {
+  0%,
+  100% {
+    transform: translateY(0) rotate(var(--rq-rot, 0deg));
+  }
+  50% {
+    transform: translateY(-5px) rotate(var(--rq-rot, 0deg));
+  }
+}
+.rq-floaty {
+  animation: rqFloaty 3.6s ease-in-out infinite;
+}
+
+/* Zomato-style full-bleed hero carousel snap track */
+.rq-hero-track {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  touch-action: pan-x pan-y;
+}
+.rq-hero-track::-webkit-scrollbar {
+  display: none;
+}
+.rq-hero-slide {
+  flex: 0 0 100%;
+  width: 100%;
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+}
+
+/* Subtle shimmering lights for warm slide */
+@keyframes rqTwinkle {
+  0%, 100% { opacity: 0.45; transform: scale(0.92); }
+  50% { opacity: 1; transform: scale(1.12); }
+}
+.rq-twinkle {
+  animation: rqTwinkle 2.8s ease-in-out infinite;
+}
+
+/* Hero slide content entrance: badge → title → sub → CTA, staggered */
+@keyframes rqSlideIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.rq-slide-in > * {
+  animation: rqSlideIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.rq-slide-in > *:nth-child(2) {
+  animation-delay: 0.08s;
+}
+.rq-slide-in > *:nth-child(3) {
+  animation-delay: 0.16s;
+}
+.rq-slide-in > *:nth-child(4) {
+  animation-delay: 0.24s;
+}
+
+/* Scroll reveal: sections rise in as they enter the viewport (JS adds .rq-in) */
+.rq-reveal-on [data-rq-reveal] {
+  opacity: 0;
+  transform: translate3d(0, 18px, 0);
+  transition:
+    opacity 0.55s ease,
+    transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.rq-reveal-on [data-rq-reveal].rq-in {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+/* Smooth horizontal shelves: gentle snap + contained overscroll */
+.shelf-x {
+  scroll-snap-type: x proximity;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.shelf-x > * {
+  scroll-snap-align: start;
+}
+
+/* Inline Voice Search Equalizer Bars */
+@keyframes rqVoiceWave {
+  0%, 100% {
+    transform: scaleY(0.35);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+.rq-voice-bar {
+  animation: rqVoiceWave 0.65s ease-in-out infinite;
+  transform-origin: center;
+  will-change: transform;
+}
+
+/* Native specular sheen pass across hero cards */
+@keyframes rqSheenSweep {
+  0% {
+    transform: translate3d(-130%, 0, 0) skewX(-18deg);
+  }
+  55%, 100% {
+    transform: translate3d(260%, 0, 0) skewX(-18deg);
+  }
+}
+.rq-sheen {
+  animation: rqSheenSweep 4.8s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* Video-style starburst rays & animated color wash across hero banner */
+@keyframes rqSpinSlow {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+.rq-spin-slow {
+  animation: rqSpinSlow 26s linear infinite;
+  will-change: transform;
+}
+
+@keyframes rqColorWash {
+  0%, 100% {
+    background-position: 0% 20%;
+  }
+  50% {
+    background-position: 100% 80%;
+  }
+}
+.rq-color-wash {
+  background-size: 180% 180%;
+  animation: rqColorWash 7s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rq-fade-up,
+  .rq-pop,
+  .rq-progress-fill,
+  .rq-slide-in > *,
+  .rq-voice-bar,
+  .rq-sheen,
+  .rq-spin-slow,
+  .rq-color-wash {
+    animation: none;
+  }
+  .rq-reveal-on [data-rq-reveal] {
+    opacity: 1;
+    transform: none;
+    transition: none;
   }
 }
