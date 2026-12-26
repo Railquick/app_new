@@ -8,6 +8,8 @@ interface RailQuickAuthPluginInterface {
   getGoogleIdToken(options: { clientId: string; nonce?: string }): Promise<{
     success: boolean;
     idToken?: string;
+    hasNonce?: boolean;
+    statusCode?: number;
     fallbackRequired?: boolean;
     cancelled?: boolean;
     errorType?: string;
@@ -220,18 +222,26 @@ export async function signInWithGoogleOAuth() {
         return { data: null, error: { message: 'Google sign-in cancelled.' } };
       }
       if (nativeRes.success && nativeRes.idToken) {
-        const { data, error } = await supabase.auth.signInWithIdToken({
-          provider: 'google',
-          token: nativeRes.idToken,
-          nonce: rawNonce,
-        });
+        const { data, error } = await supabase.auth.signInWithIdToken(
+          nativeRes.hasNonce === false
+            ? { provider: 'google', token: nativeRes.idToken }
+            : { provider: 'google', token: nativeRes.idToken, nonce: rawNonce }
+        );
         if (!error && data?.session) {
           window.dispatchEvent(new CustomEvent('railquick:oauth-done'));
           return { data, error: null };
         }
         if (error) {
-          console.warn('[RailQuickAuth] signInWithIdToken failed:', error.message);
+          return {
+            data: null,
+            error: { message: `Google sign-in verification failed: ${error.message}` },
+          };
         }
+      } else if (!nativeRes.fallbackRequired && nativeRes.reason) {
+        return {
+          data: null,
+          error: { message: nativeRes.reason },
+        };
       } else if (nativeRes.reason) {
         console.warn('[RailQuickAuth] Credential Manager fallback:', nativeRes.reason);
       }

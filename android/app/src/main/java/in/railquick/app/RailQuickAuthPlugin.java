@@ -22,6 +22,13 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.google.android.gms.auth.api.signin.GoogleSignIn;
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+import com.google.android.gms.auth.api.signin.GoogleSignInClient;
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
+import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes;
+import com.google.android.gms.common.api.ApiException;
+import com.google.android.gms.tasks.Task;
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
@@ -57,6 +64,9 @@ public class RailQuickAuthPlugin extends Plugin {
         }
     }
 
+    private String pendingClientId = "";
+    private String pendingHashedNonce = null;
+
     @PluginMethod
     public void getGoogleIdToken(PluginCall call) {
         String clientId = call.getString("clientId", "");
@@ -71,15 +81,116 @@ public class RailQuickAuthPlugin extends Plugin {
             return;
         }
 
-        String hashedNonce = sha256Hex(rawNonce);
-        // Primary native flow for explicit button tap: shows Android's in-app Google Account sheet without One-Tap cooldown
-        trySignInWithGoogleOption(activity, clientId, hashedNonce, call);
+        this.pendingClientId = clientId;
+        this.pendingHashedNonce = sha256Hex(rawNonce);
+
+        // Primary: native GoogleSignIn account chooser directly in-app (avoids CredentialManager HiddenActivity cancel bugs)
+        tryNativeGoogleSignInPicker(activity, clientId, call);
+    }
+
+    private void tryNativeGoogleSignInPicker(Activity activity, String clientId, PluginCall call) {
+        try {
+            GoogleSignInOptions gso = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                    .requestIdToken(clientId)
+                    .requestEmail()
+                    .build();
+            GoogleSignInClient signInClient = GoogleSignIn.getClient(activity, gso);
+            // Clear stale local selection so the user gets a clean in-app Google Account Chooser sheet
+            signInClient.signOut().addOnCompleteListener(activity, signOutTask -> {
+                try {
+                    Intent signInIntent = signInClient.getSignInIntent();
+                    startActivityForResult(call, signInIntent, "onGoogleSignInActivityResult");
+                } catch (Exception e) {
+                    trySignInWithGoogleOption(
+                            activity,
+                            pendingClientId,
+                            pendingHashedNonce,
+                            e.getMessage() != null ? e.getMessage() : "GoogleSignIn launch failed",
+                            call
+                    );
+                }
+            });
+        } catch (Exception e) {
+            trySignInWithGoogleOption(
+                    activity,
+                    clientId,
+                    pendingHashedNonce,
+                    e.getMessage() != null ? e.getMessage() : "GoogleSignIn init failed",
+                    call
+            );
+        }
+    }
+
+    @ActivityCallback
+    private void onGoogleSignInActivityResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Activity activity = getActivity();
+        Intent data = result.getData();
+
+        try {
+            Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(data);
+            GoogleSignInAccount account = task.getResult(ApiException.class);
+            String idToken = account != null ? account.getIdToken() : null;
+            if (idToken != null && !idToken.isEmpty()) {
+                JSObject out = new JSObject();
+                out.put("success", true);
+                out.put("idToken", idToken);
+                out.put("hasNonce", false);
+                call.resolve(out);
+                return;
+            }
+            if (activity != null && !pendingClientId.isEmpty()) {
+                trySignInWithGoogleOption(activity, pendingClientId, pendingHashedNonce, "Empty ID token from GoogleSignIn", call);
+                return;
+            }
+            JSObject err = new JSObject();
+            err.put("success", false);
+            err.put("fallbackRequired", true);
+            err.put("reason", "Google account selected without an ID token.");
+            call.resolve(err);
+        } catch (ApiException apiEx) {
+            int code = apiEx.getStatusCode();
+            String codeName = GoogleSignInStatusCodes.getStatusCodeString(code);
+            if (code == GoogleSignInStatusCodes.SIGN_IN_CANCELLED) {
+                JSObject out = new JSObject();
+                out.put("success", false);
+                out.put("cancelled", true);
+                out.put("statusCode", code);
+                out.put("reason", "Google sign-in cancelled.");
+                call.resolve(out);
+                return;
+            }
+            // Non-cancel failure (e.g., 10 DEVELOPER_ERROR, 12500 SIGN_IN_FAILED, etc.): try CredentialManager once before returning detail
+            String reason = "Google Play Services error " + code + " (" + codeName + ")";
+            if (activity != null && !pendingClientId.isEmpty()) {
+                trySignInWithGoogleOption(activity, pendingClientId, pendingHashedNonce, reason, call);
+                return;
+            }
+            JSObject out = new JSObject();
+            out.put("success", false);
+            out.put("statusCode", code);
+            out.put("fallbackRequired", code != 10 && code != 12500);
+            out.put("reason", reason);
+            call.resolve(out);
+        } catch (Exception e) {
+            String reason = e.getMessage() != null ? e.getMessage() : "Google sign-in error";
+            if (activity != null && !pendingClientId.isEmpty()) {
+                trySignInWithGoogleOption(activity, pendingClientId, pendingHashedNonce, reason, call);
+                return;
+            }
+            JSObject out = new JSObject();
+            out.put("success", false);
+            out.put("fallbackRequired", true);
+            out.put("reason", reason);
+            call.resolve(out);
+        }
     }
 
     private void trySignInWithGoogleOption(
             Activity activity,
             String clientId,
             String hashedNonce,
+            String previousReason,
             PluginCall call) {
         try {
             CredentialManager credentialManager = CredentialManager.create(activity);
@@ -94,7 +205,7 @@ public class RailQuickAuthPlugin extends Plugin {
             credentialManager.getCredentialAsync(
                     activity,
                     request,
-                    new CancellationSignal(),
+                    null,
                     ContextCompat.getMainExecutor(activity),
                     new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
                         @Override
@@ -102,33 +213,37 @@ public class RailQuickAuthPlugin extends Plugin {
                             if (resolveGoogleIdTokenResult(result, call)) {
                                 return;
                             }
-                            tryGetGoogleIdOption(activity, clientId, hashedNonce, "Unexpected credential format", call);
+                            tryGetGoogleIdOption(activity, clientId, hashedNonce, previousReason, call);
                         }
 
                         @Override
                         public void onError(GetCredentialException e) {
-                            if (e instanceof GetCredentialCancellationException) {
+                            String primaryErr = e.getMessage() != null ? e.getMessage() : e.getType();
+                            if (e instanceof GetCredentialCancellationException
+                                    && primaryErr.toLowerCase().contains("cancelled by the user")) {
                                 JSObject out = new JSObject();
                                 out.put("success", false);
                                 out.put("cancelled", true);
                                 out.put("errorType", e.getType());
-                                out.put("reason", "Google sign-in cancelled.");
+                                out.put("reason", previousReason != null && !previousReason.isEmpty()
+                                        ? previousReason + " | " + primaryErr
+                                        : "Google sign-in cancelled.");
                                 call.resolve(out);
                                 return;
                             }
-                            String primaryErr = e.getMessage() != null ? e.getMessage() : e.getType();
-                            tryGetGoogleIdOption(activity, clientId, hashedNonce, primaryErr, call);
+                            String combined = previousReason != null && !previousReason.isEmpty()
+                                    ? previousReason + " | " + primaryErr
+                                    : primaryErr;
+                            tryGetGoogleIdOption(activity, clientId, hashedNonce, combined, call);
                         }
                     }
             );
         } catch (Exception e) {
-            tryGetGoogleIdOption(
-                    activity,
-                    clientId,
-                    hashedNonce,
-                    e.getMessage() != null ? e.getMessage() : "SignInWithGoogle unavailable",
-                    call
-            );
+            String msg = e.getMessage() != null ? e.getMessage() : "SignInWithGoogle unavailable";
+            String combined = previousReason != null && !previousReason.isEmpty()
+                    ? previousReason + " | " + msg
+                    : msg;
+            tryGetGoogleIdOption(activity, clientId, hashedNonce, combined, call);
         }
     }
 
@@ -156,7 +271,7 @@ public class RailQuickAuthPlugin extends Plugin {
             credentialManager.getCredentialAsync(
                     activity,
                     request,
-                    new CancellationSignal(),
+                    null,
                     ContextCompat.getMainExecutor(activity),
                     new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
                         @Override
@@ -167,7 +282,7 @@ public class RailQuickAuthPlugin extends Plugin {
                             JSObject fallback = new JSObject();
                             fallback.put("success", false);
                             fallback.put("fallbackRequired", true);
-                            fallback.put("reason", "Unexpected credential format");
+                            fallback.put("reason", previousReason != null ? previousReason : "Unexpected credential format");
                             call.resolve(fallback);
                         }
 
@@ -175,13 +290,16 @@ public class RailQuickAuthPlugin extends Plugin {
                         public void onError(GetCredentialException e) {
                             JSObject out = new JSObject();
                             out.put("success", false);
-                            if (e instanceof GetCredentialCancellationException) {
+                            String secondaryErr = e.getMessage() != null ? e.getMessage() : e.getType();
+                            boolean genuineCancel = e instanceof GetCredentialCancellationException
+                                    && secondaryErr.toLowerCase().contains("cancelled by the user")
+                                    && (previousReason == null || !previousReason.contains("error 10"));
+                            if (genuineCancel) {
                                 out.put("cancelled", true);
                             } else {
-                                out.put("fallbackRequired", true);
+                                out.put("fallbackRequired", previousReason == null || !previousReason.contains("error 10"));
                             }
                             out.put("errorType", e.getType());
-                            String secondaryErr = e.getMessage() != null ? e.getMessage() : e.getType();
                             out.put("reason", previousReason != null && !previousReason.isEmpty()
                                     ? previousReason + " | " + secondaryErr
                                     : secondaryErr);
@@ -193,7 +311,7 @@ public class RailQuickAuthPlugin extends Plugin {
             JSObject res = new JSObject();
             res.put("success", false);
             res.put("fallbackRequired", true);
-            res.put("reason", e.getMessage() != null ? e.getMessage() : "Credential Manager unavailable");
+            res.put("reason", previousReason != null ? previousReason : (e.getMessage() != null ? e.getMessage() : "Credential Manager unavailable"));
             call.resolve(res);
         }
     }
@@ -207,6 +325,7 @@ public class RailQuickAuthPlugin extends Plugin {
                 JSObject out = new JSObject();
                 out.put("success", true);
                 out.put("idToken", tokenCred.getIdToken());
+                out.put("hasNonce", true);
                 call.resolve(out);
                 return true;
             } catch (Exception ignored) {}
