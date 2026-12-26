@@ -56,6 +56,7 @@ public class MainActivity extends BridgeActivity {
         ViewCompat.requestApplyInsets(getWindow().getDecorView());
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
+            this.bridge.getWebView().setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null);
             WebSettings settings = this.bridge.getWebView().getSettings();
             settings.setSupportZoom(false);
             settings.setBuiltInZoomControls(false);
@@ -63,6 +64,7 @@ public class MainActivity extends BridgeActivity {
             settings.setTextZoom(100);
             settings.setUseWideViewPort(true);
             settings.setLoadWithOverviewMode(true);
+            settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         }
 
         warmChromeCustomTabs();

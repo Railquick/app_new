@@ -697,23 +697,79 @@ export function App() {
       (window.location.search.includes('code=') ||
         window.location.hash.includes('access_token='));
 
-    // Every app launch starts cleanly on the animated RailQuick logo splash (1.4s reveal)
-    Promise.all([supabase.auth.getSession(), new Promise((r) => setTimeout(r, 1400))]).then(
-      async ([sessionRes]) => {
+    const safeGetSession = () =>
+      Promise.race([
+        supabase.auth.getSession().catch(() => ({ data: { session: null } })),
+        new Promise<{ data: { session: null } }>((resolve) =>
+          setTimeout(() => resolve({ data: { session: null } }), 2000)
+        ),
+      ]);
+
+    // Unbreakable boot safety net: never allow the Splash logo to stay frozen > 3 seconds
+    const bootWatchdogId = window.setTimeout(() => {
+      if (!mounted || isDevPreview) return;
+      if (screenRef.current === 'splash') {
+        setScreen('login');
+      }
+    }, 3000);
+
+    // Every app launch starts cleanly on the RailQuick logo splash (600ms fast reveal)
+    Promise.all([safeGetSession(), new Promise((r) => setTimeout(r, 600))])
+      .then(async ([sessionRes]) => {
         if (!mounted || isDevPreview) return;
         let sessionUser = extractUserProfile(sessionRes.data?.session?.user);
         // On web OAuth return (?code=...), wait briefly for detectSessionInUrl PKCE exchange if still in flight
         if (!sessionUser && hasWebOAuthCallback) {
           for (let i = 0; i < 6 && mounted; i += 1) {
-            await new Promise((r) => setTimeout(r, 400));
-            const retry = await supabase.auth.getSession();
+            await new Promise((r) => setTimeout(r, 350));
+            const retry = await safeGetSession();
             sessionUser = extractUserProfile(retry.data?.session?.user);
             if (sessionUser) break;
           }
         }
         if (!mounted) return;
         if (sessionUser) {
-          // Check local + Supabase profile onboarding state & backend profile before routing
+          let cachedPhone: string | null = null;
+          let cachedName: string | null = null;
+          let cachedOnboarded = false;
+          try {
+            cachedPhone = window.localStorage.getItem(`rq_phone_${sessionUser.id}`);
+            cachedName = window.localStorage.getItem(`rq_name_${sessionUser.id}`);
+            cachedOnboarded =
+              window.localStorage.getItem(`rq_onboarded_${sessionUser.id}`) === '1' &&
+              String(cachedPhone || '').replace(/\D/g, '').length >= 10 &&
+              Boolean(cachedName);
+          } catch {}
+
+          // If this device already completed onboarding locally, leave Splash IMMEDIATELY & refresh Supabase in background
+          if (cachedOnboarded) {
+            const fastUser: UserProfile = {
+              ...sessionUser,
+              fullName: cachedName || sessionUser.fullName,
+              preferredName: cachedName || sessionUser.preferredName,
+              phone: cachedPhone || sessionUser.phone,
+              onboardingCompleted: true,
+            };
+            const restoredFast = loadSavedJourney(fastUser.id);
+            const nextFastJourney =
+              restoredFast && restoredFast.sourceType === 'pnr'
+                ? { ...restoredFast, isPnrVerified: true }
+                : DEFER_PNR_TO_CHECKOUT
+                ? createBrowseJourney()
+                : null;
+            setUser(fastUser);
+            if (nextFastJourney) setJourney(nextFastJourney);
+            setScreen(
+              nextFastJourney
+                ? nextFastJourney.serviceability?.isArrivingAtAnvt || nextFastJourney.sourceType === 'browse'
+                  ? 'store_home'
+                  : 'coming_soon'
+                : 'pnr_entry'
+            );
+            window.clearTimeout(bootWatchdogId);
+          }
+
+          // Check live Supabase profile (capped at 1.8s)
           const details = await fetchUserProfileDetails(sessionUser.id);
           let serverProfile: any = null;
           if (!shouldUseDirectSupabase()) {
@@ -724,11 +780,13 @@ export function App() {
             } catch {}
           }
 
+          if (!mounted) return;
           if (serverProfile?.is_blocked || details.isBlocked) {
             await supabase.auth.signOut().catch(() => {});
             setUser(null);
             setJourney(null);
             setScreen('login');
+            window.clearTimeout(bootWatchdogId);
             return;
           }
 
@@ -789,29 +847,41 @@ export function App() {
             setJourney(nextJourney);
           }
 
-          if (!isOnboarded) {
-            setScreen('onboarding');
-          } else if (nextJourney) {
-            setScreen(
-              nextJourney.serviceability?.isArrivingAtAnvt || nextJourney.sourceType === 'browse'
-                ? 'store_home'
-                : 'coming_soon'
-            );
-            refreshAndSyncLocation(hydratedUser, nextJourney);
-            if (nextJourney.sourceType === 'pnr') {
-              setTimeout(() => revalidateJourney(), 1200);
+          if (!cachedOnboarded || !isOnboarded) {
+            if (!isOnboarded) {
+              setScreen('onboarding');
+            } else if (nextJourney) {
+              setScreen(
+                nextJourney.serviceability?.isArrivingAtAnvt || nextJourney.sourceType === 'browse'
+                  ? 'store_home'
+                  : 'coming_soon'
+              );
+              if (nextJourney.sourceType === 'pnr') {
+                setTimeout(() => revalidateJourney(), 1200);
+              }
+            } else {
+              setScreen('pnr_entry');
             }
-          } else {
-            setScreen('pnr_entry');
           }
 
-          syncUserProfileToSupabase(hydratedUser);
-          fetchOrders(hydratedUser);
+          window.clearTimeout(bootWatchdogId);
+          window.setTimeout(() => {
+            if (!mounted) return;
+            if (isOnboarded && nextJourney) {
+              refreshAndSyncLocation(hydratedUser, nextJourney);
+            }
+            syncUserProfileToSupabase(hydratedUser);
+            fetchOrders(hydratedUser);
+          }, 250);
         } else {
+          window.clearTimeout(bootWatchdogId);
           setScreen('login');
         }
-      }
-    );
+      })
+      .catch(() => {
+        window.clearTimeout(bootWatchdogId);
+        if (mounted && !isDevPreview) setScreen('login');
+      });
 
     let syncedUserKey = '';
     const hydrateUserSessionFast = async (rawUser: any) => {
@@ -1113,6 +1183,7 @@ export function App() {
 
     return () => {
       mounted = false;
+      window.clearTimeout(bootWatchdogId);
       authSub.subscription.unsubscribe();
       window.removeEventListener('railquick:oauth-callback', onNativeAuthEvent);
       capUrlHandle?.remove().catch(() => {});
@@ -1587,7 +1658,7 @@ export function App() {
 
         {/* Admin Broadcast In-App Popup (Supabase app_popups / app_config) */}
         {broadcastPopup && (
-          <div className="fixed inset-0 z-[95] bg-black/55 backdrop-blur-xs flex items-center justify-center p-5">
+          <div className="fixed inset-0 z-[95] bg-black/60 flex items-center justify-center p-5">
             <div className="w-full max-w-[360px] rounded-[26px] bg-white border border-slate-200 p-5 shadow-2xl text-slate-900">
               <div className="flex items-center gap-2.5 mb-2">
                 <img

@@ -118,6 +118,8 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     persistSession: true,
     // Inside native APK, MainActivity + Capacitor appUrlOpen handle OAuth callback explicitly without racing WebView URL
     detectSessionInUrl: !isCapacitorNative(),
+    // Bypass navigator.locks in Android WebView so getSession() never deadlocks at SplashScreen
+    lock: async (_name: string, _acquireTimeout: number, fn: () => Promise<any>) => fn(),
   },
 });
 
@@ -501,22 +503,33 @@ export async function fetchUserProfileDetails(userId: string): Promise<{
   }
 
   try {
-    let { data, error } = await supabase
-      .from('profiles')
-      .select(
-        'phone, preferred_name, full_name, onboarding_completed, allow_ordering, vip_priority, custom_delivery_fee, custom_min_order, is_blocked, call_status, admin_notes, last_pnr, last_train_no, last_train_name, last_coach, last_seat, last_location'
-      )
-      .eq('id', userId)
-      .maybeSingle();
-    if (error && /schema cache|column|allow_ordering|vip_priority|custom_delivery_fee/i.test(error.message || '')) {
-      const legacy = await supabase
+    const queryTask = (async () => {
+      let { data, error } = await supabase
         .from('profiles')
-        .select('phone, preferred_name, full_name, onboarding_completed, last_pnr, last_train_no, last_coach, last_seat, last_location')
+        .select(
+          'phone, preferred_name, full_name, onboarding_completed, allow_ordering, vip_priority, custom_delivery_fee, custom_min_order, is_blocked, call_status, admin_notes, last_pnr, last_train_no, last_train_name, last_coach, last_seat, last_location'
+        )
         .eq('id', userId)
         .maybeSingle();
-      data = legacy.data as any;
-      error = legacy.error;
-    }
+      if (error && /schema cache|column|allow_ordering|vip_priority|custom_delivery_fee/i.test(error.message || '')) {
+        const legacy = await supabase
+          .from('profiles')
+          .select('phone, preferred_name, full_name, onboarding_completed, last_pnr, last_train_no, last_coach, last_seat, last_location')
+          .eq('id', userId)
+          .maybeSingle();
+        data = legacy.data as any;
+        error = legacy.error;
+      }
+      return { data, error };
+    })();
+
+    const raceRes = await Promise.race([
+      queryTask,
+      new Promise<{ data: null; error: null }>((resolve) =>
+        setTimeout(() => resolve({ data: null, error: null }), 1800)
+      ),
+    ]);
+    const { data, error } = raceRes;
     if (!error && data) {
       if (typeof (data as any).is_blocked === 'boolean') isBlocked = (data as any).is_blocked;
       if (typeof (data as any).allow_ordering === 'boolean') {

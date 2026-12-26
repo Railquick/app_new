@@ -1,11 +1,73 @@
 -- ============================================================================
--- RailQuick Complete Supabase SQL Schema (A-to-Z Store, Tracking, Auth, Orders)
--- Idempotent & Migration-Safe: Run this entire script inside Supabase SQL Editor.
+-- RailQuick Complete Supabase SQL Schema (Lock-Safe & Zero-Deadlock Edition)
+-- Safe to re-run anytime while live users & Realtime are active: skips DDL
+-- locks on existing columns, RLS flags, policies, triggers & publication tables.
 -- ============================================================================
 
 create extension if not exists "pgcrypto";
 
--- 1. User Profiles (Google OAuth + One-Time Onboarding + Callable Mobile Number)
+-- Helper to add a missing column ONLY when absent (prevents AccessExclusiveLock)
+create or replace function public._rq_add_col_if_missing(
+  p_table text,
+  p_column text,
+  p_col_ddl text
+) returns void
+language plpgsql
+as $$
+begin
+  if not exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = p_table
+      and column_name = p_column
+  ) then
+    execute format('alter table public.%I add column %s', p_table, p_col_ddl);
+  end if;
+end;
+$$;
+
+-- Helper to enable RLS ONLY when disabled
+create or replace function public._rq_enable_rls(p_table text)
+returns void
+language plpgsql
+as $$
+begin
+  if exists (
+    select 1
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public'
+      and c.relname = p_table
+      and not c.relrowsecurity
+  ) then
+    execute format('alter table public.%I enable row level security', p_table);
+  end if;
+end;
+$$;
+
+-- Helper to create a policy ONLY when missing (prevents table locks on live DB)
+create or replace function public._rq_ensure_policy(
+  p_table text,
+  p_policy_name text,
+  p_create_sql text
+) returns void
+language plpgsql
+as $$
+begin
+  if not exists (
+    select 1
+    from pg_policies
+    where schemaname = 'public'
+      and tablename = p_table
+      and policyname = p_policy_name
+  ) then
+    execute p_create_sql;
+  end if;
+end;
+$$;
+
+-- 1. User Profiles (Google OAuth + One-Time Onboarding + Unique Mobile Number)
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   email text,
@@ -32,40 +94,41 @@ create table if not exists public.profiles (
   updated_at timestamptz not null default now()
 );
 
-alter table public.profiles add column if not exists preferred_name text;
-alter table public.profiles add column if not exists phone text;
-alter table public.profiles add column if not exists last_pnr text;
-alter table public.profiles add column if not exists last_train_no text;
-alter table public.profiles add column if not exists last_train_name text;
-alter table public.profiles add column if not exists last_coach text;
-alter table public.profiles add column if not exists last_seat text;
-alter table public.profiles add column if not exists last_location jsonb;
-alter table public.profiles add column if not exists onboarding_completed boolean not null default false;
-alter table public.profiles add column if not exists is_blocked boolean not null default false;
-alter table public.profiles add column if not exists allow_ordering boolean not null default true;
-alter table public.profiles add column if not exists vip_priority boolean not null default false;
-alter table public.profiles add column if not exists custom_delivery_fee integer;
-alter table public.profiles add column if not exists custom_min_order integer;
-alter table public.profiles add column if not exists call_status text not null default 'not_called';
-alter table public.profiles add column if not exists admin_notes text;
-alter table public.profiles add column if not exists last_seen_at timestamptz not null default now();
+select public._rq_add_col_if_missing('profiles', 'preferred_name', 'preferred_name text');
+select public._rq_add_col_if_missing('profiles', 'phone', 'phone text');
+select public._rq_add_col_if_missing('profiles', 'last_pnr', 'last_pnr text');
+select public._rq_add_col_if_missing('profiles', 'last_train_no', 'last_train_no text');
+select public._rq_add_col_if_missing('profiles', 'last_train_name', 'last_train_name text');
+select public._rq_add_col_if_missing('profiles', 'last_coach', 'last_coach text');
+select public._rq_add_col_if_missing('profiles', 'last_seat', 'last_seat text');
+select public._rq_add_col_if_missing('profiles', 'last_location', 'last_location jsonb');
+select public._rq_add_col_if_missing('profiles', 'onboarding_completed', 'onboarding_completed boolean not null default false');
+select public._rq_add_col_if_missing('profiles', 'is_blocked', 'is_blocked boolean not null default false');
+select public._rq_add_col_if_missing('profiles', 'allow_ordering', 'allow_ordering boolean not null default true');
+select public._rq_add_col_if_missing('profiles', 'vip_priority', 'vip_priority boolean not null default false');
+select public._rq_add_col_if_missing('profiles', 'custom_delivery_fee', 'custom_delivery_fee integer');
+select public._rq_add_col_if_missing('profiles', 'custom_min_order', 'custom_min_order integer');
+select public._rq_add_col_if_missing('profiles', 'call_status', 'call_status text not null default ''not_called''');
+select public._rq_add_col_if_missing('profiles', 'admin_notes', 'admin_notes text');
+select public._rq_add_col_if_missing('profiles', 'last_seen_at', 'last_seen_at timestamptz not null default now()');
 
-alter table public.profiles enable row level security;
+select public._rq_enable_rls('profiles');
 
-drop policy if exists "Users can view own profile" on public.profiles;
-create policy "Users can view own profile"
-  on public.profiles for select
-  using (auth.uid() = id);
-
-drop policy if exists "Users can insert own profile" on public.profiles;
-create policy "Users can insert own profile"
-  on public.profiles for insert
-  with check (auth.uid() = id);
-
-drop policy if exists "Users can update own profile" on public.profiles;
-create policy "Users can update own profile"
-  on public.profiles for update
-  using (auth.uid() = id);
+select public._rq_ensure_policy(
+  'profiles',
+  'Users can view own profile',
+  'create policy "Users can view own profile" on public.profiles for select using (auth.uid() = id)'
+);
+select public._rq_ensure_policy(
+  'profiles',
+  'Users can insert own profile',
+  'create policy "Users can insert own profile" on public.profiles for insert with check (auth.uid() = id)'
+);
+select public._rq_ensure_policy(
+  'profiles',
+  'Users can update own profile',
+  'create policy "Users can update own profile" on public.profiles for update using (auth.uid() = id)'
+);
 
 create or replace function public.normalize_indian_phone_digits(raw_phone text)
 returns text
@@ -157,28 +220,63 @@ begin
 end;
 $$;
 
-drop trigger if exists trg_enforce_unique_profile_phone on public.profiles;
-create trigger trg_enforce_unique_profile_phone
-  before insert or update on public.profiles
-  for each row execute procedure public.enforce_unique_profile_phone();
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_trigger
+    where tgname = 'trg_enforce_unique_profile_phone'
+      and tgrelid = 'public.profiles'::regclass
+  ) then
+    create trigger trg_enforce_unique_profile_phone
+      before insert or update on public.profiles
+      for each row execute procedure public.enforce_unique_profile_phone();
+  end if;
+end $$;
 
 -- One-time safe cleanup: clear stale un-onboarded duplicate copies when a verified account owns that number
-update public.profiles p
-set phone = null, updated_at = now()
-where p.onboarding_completed = false
-  and public.normalize_indian_phone_digits(p.phone) is not null
-  and exists (
-    select 1 from public.profiles owner
-    where owner.id <> p.id
-      and owner.onboarding_completed = true
-      and public.normalize_indian_phone_digits(owner.phone) = public.normalize_indian_phone_digits(p.phone)
-  );
+do $$
+begin
+  if exists (
+    select 1
+    from public.profiles p
+    where p.onboarding_completed = false
+      and public.normalize_indian_phone_digits(p.phone) is not null
+      and exists (
+        select 1 from public.profiles owner
+        where owner.id <> p.id
+          and owner.onboarding_completed = true
+          and public.normalize_indian_phone_digits(owner.phone) = public.normalize_indian_phone_digits(p.phone)
+      )
+  ) then
+    update public.profiles p
+    set phone = null, updated_at = now()
+    where p.id in (
+      select p2.id
+      from public.profiles p2
+      where p2.onboarding_completed = false
+        and public.normalize_indian_phone_digits(p2.phone) is not null
+        and exists (
+          select 1 from public.profiles owner
+          where owner.id <> p2.id
+            and owner.onboarding_completed = true
+            and public.normalize_indian_phone_digits(owner.phone) = public.normalize_indian_phone_digits(p2.phone)
+        )
+      order by p2.id
+    );
+  end if;
+end $$;
 
 do $$
 begin
-  create unique index if not exists idx_profiles_unique_phone_digits
-    on public.profiles ((public.normalize_indian_phone_digits(phone)))
-    where public.normalize_indian_phone_digits(phone) is not null;
+  if not exists (
+    select 1 from pg_indexes
+    where schemaname = 'public' and indexname = 'idx_profiles_unique_phone_digits'
+  ) then
+    create unique index idx_profiles_unique_phone_digits
+      on public.profiles ((public.normalize_indian_phone_digits(phone)))
+      where public.normalize_indian_phone_digits(phone) is not null;
+  end if;
 exception when others then
   null;
 end $$;
@@ -207,10 +305,19 @@ begin
 end;
 $$;
 
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute procedure public.handle_new_user();
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_trigger
+    where tgname = 'on_auth_user_created'
+      and tgrelid = 'auth.users'::regclass
+  ) then
+    create trigger on_auth_user_created
+      after insert on auth.users
+      for each row execute procedure public.handle_new_user();
+  end if;
+end $$;
 
 -- 2. Live App Config (RailKit Key & Support Links)
 create table if not exists public.app_config (
@@ -220,12 +327,28 @@ create table if not exists public.app_config (
   updated_at timestamptz not null default now()
 );
 
-alter table public.app_config enable row level security;
+select public._rq_enable_rls('app_config');
 
-drop policy if exists "Public config readable" on public.app_config;
-create policy "Public config readable"
-  on public.app_config for select
-  using (key <> 'railkit_api_key');
+do $$
+begin
+  if not exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'app_config' and policyname = 'Public config readable'
+  ) then
+    create policy "Public config readable"
+      on public.app_config for select
+      using (key <> 'railkit_api_key');
+  elsif exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'app_config' and policyname = 'Public config readable'
+      and (qual is null or qual not like '%railkit_api_key%')
+  ) then
+    drop policy "Public config readable" on public.app_config;
+    create policy "Public config readable"
+      on public.app_config for select
+      using (key <> 'railkit_api_key');
+  end if;
+end $$;
 
 drop function if exists public.get_railkit_key();
 
@@ -272,27 +395,37 @@ create table if not exists public.store_settings (
   updated_at timestamptz not null default now()
 );
 
-alter table public.store_settings add column if not exists discounted_delivery_fee integer not null default 5;
-alter table public.store_settings add column if not exists handling_fee integer not null default 5;
+select public._rq_add_col_if_missing('store_settings', 'discounted_delivery_fee', 'discounted_delivery_fee integer not null default 5');
+select public._rq_add_col_if_missing('store_settings', 'handling_fee', 'handling_fee integer not null default 5');
 
-alter table public.store_settings enable row level security;
+select public._rq_enable_rls('store_settings');
 
-drop policy if exists "Anyone can read store settings" on public.store_settings;
-create policy "Anyone can read store settings"
-  on public.store_settings for select
-  using (true);
+select public._rq_ensure_policy(
+  'store_settings',
+  'Anyone can read store settings',
+  'create policy "Anyone can read store settings" on public.store_settings for select using (true)'
+);
 
 insert into public.store_settings (station_code, station_name, is_open, closed_message, open_hours, min_free_delivery, delivery_fee, discounted_delivery_fee, handling_fee) values
   ('ANVT', 'Anand Vihar Terminal', true, 'Due to high demand', '06:00 AM - 11:30 PM', 149, 20, 5, 5)
-on conflict (station_code) do update set
-  closed_message = case
-    when store_settings.closed_message ilike '%temporarily paused%' then 'Due to high demand'
-    else coalesce(nullif(store_settings.closed_message, ''), 'Due to high demand')
-  end,
-  min_free_delivery = 149,
-  delivery_fee = 20,
-  discounted_delivery_fee = 5,
-  handling_fee = 5;
+on conflict (station_code) do nothing;
+
+update public.store_settings
+set closed_message = 'Due to high demand',
+    min_free_delivery = 149,
+    delivery_fee = 20,
+    discounted_delivery_fee = 5,
+    handling_fee = 5
+where station_code = 'ANVT'
+  and (
+    closed_message is null
+    or btrim(closed_message) = ''
+    or closed_message ilike '%temporarily paused%'
+    or min_free_delivery is distinct from 149
+    or delivery_fee is distinct from 20
+    or discounted_delivery_fee is distinct from 5
+    or handling_fee is distinct from 5
+  );
 
 -- 4. Product Categories
 create table if not exists public.categories (
@@ -304,18 +437,24 @@ create table if not exists public.categories (
   is_active boolean not null default true
 );
 
-alter table public.categories add column if not exists mode text not null default 'essentials';
-alter table public.categories add column if not exists sort_order integer not null default 0;
-alter table public.categories add column if not exists is_active boolean not null default true;
+select public._rq_add_col_if_missing('categories', 'mode', 'mode text not null default ''essentials''');
+select public._rq_add_col_if_missing('categories', 'sort_order', 'sort_order integer not null default 0');
+select public._rq_add_col_if_missing('categories', 'is_active', 'is_active boolean not null default true');
 
-alter table public.categories enable row level security;
+select public._rq_enable_rls('categories');
 
-drop policy if exists "Anyone can read categories" on public.categories;
-create policy "Anyone can read categories"
-  on public.categories for select
-  using (true);
+select public._rq_ensure_policy(
+  'categories',
+  'Anyone can read categories',
+  'create policy "Anyone can read categories" on public.categories for select using (true)'
+);
 
-delete from public.categories where mode = 'cafe' or id like 'cafe-%';
+do $$
+begin
+  if exists (select 1 from public.categories where mode = 'cafe' or id like 'cafe-%') then
+    delete from public.categories where mode = 'cafe' or id like 'cafe-%';
+  end if;
+end $$;
 
 insert into public.categories (id, name, icon_name, mode, sort_order) values
   ('snacks', 'Snacks & Biscuits', 'Cookie', 'essentials', 1),
@@ -329,7 +468,11 @@ on conflict (id) do update set
   name = excluded.name,
   icon_name = excluded.icon_name,
   mode = 'essentials',
-  sort_order = excluded.sort_order;
+  sort_order = excluded.sort_order
+where public.categories.name is distinct from excluded.name
+   or public.categories.icon_name is distinct from excluded.icon_name
+   or public.categories.mode is distinct from 'essentials'
+   or public.categories.sort_order is distinct from excluded.sort_order;
 
 -- 5. Products Catalog (100% Authoritative Stock, Pricing, Add & Remove)
 create table if not exists public.products (
@@ -354,20 +497,36 @@ create table if not exists public.products (
   updated_at timestamptz not null default now()
 );
 
-alter table public.products add column if not exists mode text not null default 'essentials';
-alter table public.products add column if not exists is_veg boolean not null default true;
-alter table public.products add column if not exists in_stock boolean not null default true;
-alter table public.products add column if not exists is_featured boolean not null default false;
-alter table public.products alter column id set default ('prod-' || substr(gen_random_uuid()::text, 1, 8));
+select public._rq_add_col_if_missing('products', 'mode', 'mode text not null default ''essentials''');
+select public._rq_add_col_if_missing('products', 'is_veg', 'is_veg boolean not null default true');
+select public._rq_add_col_if_missing('products', 'in_stock', 'in_stock boolean not null default true');
+select public._rq_add_col_if_missing('products', 'is_featured', 'is_featured boolean not null default false');
 
-delete from public.products where mode = 'cafe' or id like 'cafe-%';
+do $$
+begin
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'products' and column_name = 'id'
+      and column_default like '%prod-%'
+  ) then
+    alter table public.products alter column id set default ('prod-' || substr(gen_random_uuid()::text, 1, 8));
+  end if;
+end $$;
 
-alter table public.products enable row level security;
+do $$
+begin
+  if exists (select 1 from public.products where mode = 'cafe' or id like 'cafe-%') then
+    delete from public.products where mode = 'cafe' or id like 'cafe-%';
+  end if;
+end $$;
 
-drop policy if exists "Anyone can read products" on public.products;
-create policy "Anyone can read products"
-  on public.products for select
-  using (true);
+select public._rq_enable_rls('products');
+
+select public._rq_ensure_policy(
+  'products',
+  'Anyone can read products',
+  'create policy "Anyone can read products" on public.products for select using (true)'
+);
 
 insert into public.products (id, category_id, name, brand, unit, price, mrp, discount_label, rating, rating_count, image_url, description, is_featured, sort_order) values
   ('bisleri-1l', 'water-drinks', 'Bisleri Packaged Mineral Water', 'Bisleri', '1 L', 18, 20, 'Travel Essential', 4.9, 18420, '/products/bisleri-1l.png', 'Sealed hygienic mineral water bottle chilled for your train journey.', true, 1),
@@ -454,11 +613,21 @@ on conflict (id) do update set
   discount_label = excluded.discount_label,
   description = excluded.description,
   image_url = excluded.image_url,
-  updated_at = now();
+  updated_at = now()
+where public.products.category_id is distinct from excluded.category_id
+   or public.products.name is distinct from excluded.name
+   or public.products.price is distinct from excluded.price
+   or public.products.mrp is distinct from excluded.mrp
+   or public.products.discount_label is distinct from excluded.discount_label
+   or public.products.description is distinct from excluded.description
+   or public.products.image_url is distinct from excluded.image_url;
 
-update public.products set category_id = 'sweets-treats' where id in ('dairy-milk', 'perk', 'soan-papdi');
+update public.products
+set category_id = 'sweets-treats'
+where id in ('dairy-milk', 'perk', 'soan-papdi')
+  and category_id <> 'sweets-treats';
 
--- 5B. Featured Brand Spotlight Shelf (Add / Edit / Remove Brands directly from Supabase!)
+-- 5B. Featured Brand Spotlight Shelf
 create table if not exists public.featured_spotlights (
   id text primary key,
   product_id text not null references public.products(id) on delete cascade,
@@ -471,12 +640,13 @@ create table if not exists public.featured_spotlights (
   updated_at timestamptz not null default now()
 );
 
-alter table public.featured_spotlights enable row level security;
+select public._rq_enable_rls('featured_spotlights');
 
-drop policy if exists "Anyone can read featured spotlights" on public.featured_spotlights;
-create policy "Anyone can read featured spotlights"
-  on public.featured_spotlights for select
-  using (true);
+select public._rq_ensure_policy(
+  'featured_spotlights',
+  'Anyone can read featured spotlights',
+  'create policy "Anyone can read featured spotlights" on public.featured_spotlights for select using (true)'
+);
 
 insert into public.featured_spotlights (id, product_id, brand_name, badge, headline, theme_color, sort_order, is_active) values
   ('spot-kurkure', 'kurkure-masala-munch', 'KURKURE', 'Top Rated', 'Kurkure Masala Munch', 'amber', 1, true),
@@ -491,9 +661,16 @@ on conflict (id) do update set
   theme_color = excluded.theme_color,
   sort_order = excluded.sort_order,
   is_active = excluded.is_active,
-  updated_at = now();
+  updated_at = now()
+where public.featured_spotlights.product_id is distinct from excluded.product_id
+   or public.featured_spotlights.brand_name is distinct from excluded.brand_name
+   or public.featured_spotlights.badge is distinct from excluded.badge
+   or public.featured_spotlights.headline is distinct from excluded.headline
+   or public.featured_spotlights.theme_color is distinct from excluded.theme_color
+   or public.featured_spotlights.sort_order is distinct from excluded.sort_order
+   or public.featured_spotlights.is_active is distinct from excluded.is_active;
 
--- 6. PNR & Live Train Lookups (with Customer Name & Mobile tracking)
+-- 6. PNR & Live Train Lookups
 create table if not exists public.pnr_checks (
   id uuid primary key default gen_random_uuid(),
   user_id uuid references auth.users(id) on delete set null,
@@ -512,21 +689,22 @@ create table if not exists public.pnr_checks (
   created_at timestamptz not null default now()
 );
 
-alter table public.pnr_checks add column if not exists user_name text;
-alter table public.pnr_checks add column if not exists user_email text;
-alter table public.pnr_checks add column if not exists user_phone text;
+select public._rq_add_col_if_missing('pnr_checks', 'user_name', 'user_name text');
+select public._rq_add_col_if_missing('pnr_checks', 'user_email', 'user_email text');
+select public._rq_add_col_if_missing('pnr_checks', 'user_phone', 'user_phone text');
 
-alter table public.pnr_checks enable row level security;
+select public._rq_enable_rls('pnr_checks');
 
-drop policy if exists "Users can insert own pnr checks" on public.pnr_checks;
-create policy "Users can insert own pnr checks"
-  on public.pnr_checks for insert
-  with check (auth.uid() = user_id);
-
-drop policy if exists "Users can view own pnr checks" on public.pnr_checks;
-create policy "Users can view own pnr checks"
-  on public.pnr_checks for select
-  using (auth.uid() = user_id);
+select public._rq_ensure_policy(
+  'pnr_checks',
+  'Users can insert own pnr checks',
+  'create policy "Users can insert own pnr checks" on public.pnr_checks for insert with check (auth.uid() = user_id)'
+);
+select public._rq_ensure_policy(
+  'pnr_checks',
+  'Users can view own pnr checks',
+  'create policy "Users can view own pnr checks" on public.pnr_checks for select using (auth.uid() = user_id)'
+);
 
 -- 7. Train Seat Orders (ANVT Halt Delivery + Mobile + Location + Splits)
 create table if not exists public.orders (
@@ -562,37 +740,37 @@ create table if not exists public.orders (
   created_at timestamptz not null default now()
 );
 
-alter table public.orders add column if not exists journey_date text;
-alter table public.orders add column if not exists categorized_items jsonb;
-alter table public.orders add column if not exists vendor_assignments jsonb;
-alter table public.orders add column if not exists gst_amount integer not null default 0;
-alter table public.orders add column if not exists handling_fee integer not null default 5;
-alter table public.orders add column if not exists vendor_confirmed_at timestamptz;
-alter table public.orders add column if not exists user_phone text;
-alter table public.orders add column if not exists customer_phone text;
-alter table public.orders add column if not exists delivery_location jsonb;
-alter table public.orders add column if not exists runner_tip integer not null default 0;
-alter table public.orders add column if not exists category_ids text[] not null default array[]::text[];
-alter table public.orders alter column category_ids set default array[]::text[];
+select public._rq_add_col_if_missing('orders', 'journey_date', 'journey_date text');
+select public._rq_add_col_if_missing('orders', 'categorized_items', 'categorized_items jsonb');
+select public._rq_add_col_if_missing('orders', 'vendor_assignments', 'vendor_assignments jsonb');
+select public._rq_add_col_if_missing('orders', 'gst_amount', 'gst_amount integer not null default 0');
+select public._rq_add_col_if_missing('orders', 'handling_fee', 'handling_fee integer not null default 5');
+select public._rq_add_col_if_missing('orders', 'vendor_confirmed_at', 'vendor_confirmed_at timestamptz');
+select public._rq_add_col_if_missing('orders', 'user_phone', 'user_phone text');
+select public._rq_add_col_if_missing('orders', 'customer_phone', 'customer_phone text');
+select public._rq_add_col_if_missing('orders', 'delivery_location', 'delivery_location jsonb');
+select public._rq_add_col_if_missing('orders', 'runner_tip', 'runner_tip integer not null default 0');
+select public._rq_add_col_if_missing('orders', 'category_ids', 'category_ids text[] not null default array[]::text[]');
 
-alter table public.orders enable row level security;
+select public._rq_enable_rls('orders');
 
-drop policy if exists "Users can view own orders" on public.orders;
-create policy "Users can view own orders"
-  on public.orders for select
-  using (auth.uid() = user_id);
+select public._rq_ensure_policy(
+  'orders',
+  'Users can view own orders',
+  'create policy "Users can view own orders" on public.orders for select using (auth.uid() = user_id)'
+);
+select public._rq_ensure_policy(
+  'orders',
+  'Users can create own orders',
+  'create policy "Users can create own orders" on public.orders for insert with check (auth.uid() = user_id)'
+);
+select public._rq_ensure_policy(
+  'orders',
+  'Users can update own orders',
+  'create policy "Users can update own orders" on public.orders for update using (auth.uid() = user_id)'
+);
 
-drop policy if exists "Users can create own orders" on public.orders;
-create policy "Users can create own orders"
-  on public.orders for insert
-  with check (auth.uid() = user_id);
-
-drop policy if exists "Users can update own orders" on public.orders;
-create policy "Users can update own orders"
-  on public.orders for update
-  using (auth.uid() = user_id);
-
--- 7B. ANVT Vendors & Order Splitting Table (UUID + Existing Schema Compatible!)
+-- 7B. ANVT Vendors & Order Splitting Table
 create table if not exists public.vendors (
   id uuid primary key default gen_random_uuid(),
   station_code text not null default 'ANVT',
@@ -608,18 +786,22 @@ create table if not exists public.vendors (
   created_at timestamptz not null default now()
 );
 
-alter table public.vendors add column if not exists zone text;
-alter table public.vendors add column if not exists platform_info text;
-alter table public.vendors add column if not exists vendor_category text default 'basic_essentials';
-alter table public.vendors add column if not exists phone text;
-alter table public.vendors add column if not exists categories text[] default array[]::text[];
-alter table public.vendors add column if not exists is_online boolean not null default true;
-alter table public.vendors add column if not exists is_active boolean not null default true;
-alter table public.vendors add column if not exists updated_at timestamptz not null default now();
+select public._rq_add_col_if_missing('vendors', 'zone', 'zone text');
+select public._rq_add_col_if_missing('vendors', 'platform_info', 'platform_info text');
+select public._rq_add_col_if_missing('vendors', 'vendor_category', 'vendor_category text default ''basic_essentials''');
+select public._rq_add_col_if_missing('vendors', 'phone', 'phone text');
+select public._rq_add_col_if_missing('vendors', 'categories', 'categories text[] default array[]::text[]');
+select public._rq_add_col_if_missing('vendors', 'is_online', 'is_online boolean not null default true');
+select public._rq_add_col_if_missing('vendors', 'is_active', 'is_active boolean not null default true');
+select public._rq_add_col_if_missing('vendors', 'updated_at', 'updated_at timestamptz not null default now()');
 
-alter table public.vendors enable row level security;
-drop policy if exists "Public read active vendors" on public.vendors;
-create policy "Public read active vendors" on public.vendors for select using (true);
+select public._rq_enable_rls('vendors');
+
+select public._rq_ensure_policy(
+  'vendors',
+  'Public read active vendors',
+  'create policy "Public read active vendors" on public.vendors for select using (true)'
+);
 
 do $$
 declare
@@ -638,7 +820,9 @@ begin
       name = excluded.name,
       zone = coalesce(public.vendors.zone, excluded.zone),
       categories = excluded.categories,
-      updated_at = now();
+      updated_at = now()
+    where public.vendors.name is distinct from excluded.name
+       or public.vendors.categories is distinct from excluded.categories;
   else
     insert into public.vendors (id, station_code, name, zone, platform_info, categories) values
       ('00000000-0000-4000-8000-000000000101', 'ANVT', 'ANVT Travel Essentials Mart', 'Platform 1 Concourse', 'Platform 1 · Shop 12', array['Snacks & Biscuits', 'Water & Drinks', 'Hygiene & Napkins', 'Chocolates & Treats', 'Sleep & Berth Comfort', 'Sleep & Berth Care']),
@@ -648,7 +832,9 @@ begin
       name = excluded.name,
       zone = coalesce(public.vendors.zone, excluded.zone),
       categories = excluded.categories,
-      updated_at = now();
+      updated_at = now()
+    where public.vendors.name is distinct from excluded.name
+       or public.vendors.categories is distinct from excluded.categories;
   end if;
 end $$;
 
@@ -666,18 +852,18 @@ create table if not exists public.vendor_order_splits (
   created_at timestamptz not null default now()
 );
 
-alter table public.vendor_order_splits enable row level security;
-drop policy if exists "Anyone can view own split via order" on public.vendor_order_splits;
-create policy "Anyone can view own split via order" on public.vendor_order_splits
-  for select using (
-    exists (select 1 from public.orders o where o.id = order_id and o.user_id = auth.uid())
-  );
+select public._rq_enable_rls('vendor_order_splits');
 
-drop policy if exists "Users can insert own split via order" on public.vendor_order_splits;
-create policy "Users can insert own split via order" on public.vendor_order_splits
-  for insert with check (
-    exists (select 1 from public.orders o where o.id = order_id and o.user_id = auth.uid())
-  );
+select public._rq_ensure_policy(
+  'vendor_order_splits',
+  'Anyone can view own split via order',
+  'create policy "Anyone can view own split via order" on public.vendor_order_splits for select using (exists (select 1 from public.orders o where o.id = order_id and o.user_id = auth.uid()))'
+);
+select public._rq_ensure_policy(
+  'vendor_order_splits',
+  'Users can insert own split via order',
+  'create policy "Users can insert own split via order" on public.vendor_order_splits for insert with check (exists (select 1 from public.orders o where o.id = order_id and o.user_id = auth.uid()))'
+);
 
 -- 8. Coming Soon Train / Station Requests
 create table if not exists public.train_requests (
@@ -694,20 +880,21 @@ create table if not exists public.train_requests (
   created_at timestamptz not null default now()
 );
 
-alter table public.train_requests add column if not exists user_name text;
-alter table public.train_requests add column if not exists user_phone text;
+select public._rq_add_col_if_missing('train_requests', 'user_name', 'user_name text');
+select public._rq_add_col_if_missing('train_requests', 'user_phone', 'user_phone text');
 
-alter table public.train_requests enable row level security;
+select public._rq_enable_rls('train_requests');
 
-drop policy if exists "Users can submit train requests" on public.train_requests;
-create policy "Users can submit train requests"
-  on public.train_requests for insert
-  with check (true);
-
-drop policy if exists "Users can read own train requests" on public.train_requests;
-create policy "Users can read own train requests"
-  on public.train_requests for select
-  using (auth.uid() = user_id);
+select public._rq_ensure_policy(
+  'train_requests',
+  'Users can submit train requests',
+  'create policy "Users can submit train requests" on public.train_requests for insert with check (true)'
+);
+select public._rq_ensure_policy(
+  'train_requests',
+  'Users can read own train requests',
+  'create policy "Users can read own train requests" on public.train_requests for select using (auth.uid() = user_id)'
+);
 
 -- 9. Contact RailQuick Messages
 create table if not exists public.contact_messages (
@@ -723,19 +910,20 @@ create table if not exists public.contact_messages (
   created_at timestamptz not null default now()
 );
 
-alter table public.contact_messages enable row level security;
+select public._rq_enable_rls('contact_messages');
 
-drop policy if exists "Users can submit contact messages" on public.contact_messages;
-create policy "Users can submit contact messages"
-  on public.contact_messages for insert
-  with check (true);
+select public._rq_ensure_policy(
+  'contact_messages',
+  'Users can submit contact messages',
+  'create policy "Users can submit contact messages" on public.contact_messages for insert with check (true)'
+);
+select public._rq_ensure_policy(
+  'contact_messages',
+  'Users can read own contact messages',
+  'create policy "Users can read own contact messages" on public.contact_messages for select using (auth.uid() = user_id)'
+);
 
-drop policy if exists "Users can read own contact messages" on public.contact_messages;
-create policy "Users can read own contact messages"
-  on public.contact_messages for select
-  using (auth.uid() = user_id);
-
--- 10. Search Product Suggestions ("Request Item" when item not found — with caller mobile)
+-- 10. Search Product Suggestions
 create table if not exists public.product_suggestions (
   id uuid primary key default gen_random_uuid(),
   user_id uuid references auth.users(id) on delete set null,
@@ -748,22 +936,23 @@ create table if not exists public.product_suggestions (
   created_at timestamptz not null default now()
 );
 
-alter table public.product_suggestions add column if not exists user_name text;
-alter table public.product_suggestions add column if not exists user_phone text;
+select public._rq_add_col_if_missing('product_suggestions', 'user_name', 'user_name text');
+select public._rq_add_col_if_missing('product_suggestions', 'user_phone', 'user_phone text');
 
-alter table public.product_suggestions enable row level security;
+select public._rq_enable_rls('product_suggestions');
 
-drop policy if exists "Anyone can insert product suggestions" on public.product_suggestions;
-create policy "Anyone can insert product suggestions"
-  on public.product_suggestions for insert
-  with check (true);
+select public._rq_ensure_policy(
+  'product_suggestions',
+  'Anyone can insert product suggestions',
+  'create policy "Anyone can insert product suggestions" on public.product_suggestions for insert with check (true)'
+);
+select public._rq_ensure_policy(
+  'product_suggestions',
+  'Users can read own suggestions',
+  'create policy "Users can read own suggestions" on public.product_suggestions for select using (auth.uid() = user_id)'
+);
 
-drop policy if exists "Users can read own suggestions" on public.product_suggestions;
-create policy "Users can read own suggestions"
-  on public.product_suggestions for select
-  using (auth.uid() = user_id);
-
--- 11. Real-Time Customer Behavior Analytics (Searches, Voice, Category Taps, Product Clicks, Location, PNR)
+-- 11. Real-Time Customer Behavior Analytics
 create table if not exists public.user_activity_logs (
   id uuid primary key default gen_random_uuid(),
   user_id uuid references auth.users(id) on delete set null,
@@ -785,27 +974,28 @@ create table if not exists public.user_activity_logs (
   created_at timestamptz not null default now()
 );
 
-alter table public.user_activity_logs add column if not exists search_query text;
-alter table public.user_activity_logs add column if not exists product_name text;
-alter table public.user_activity_logs add column if not exists category_name text;
+select public._rq_add_col_if_missing('user_activity_logs', 'search_query', 'search_query text');
+select public._rq_add_col_if_missing('user_activity_logs', 'product_name', 'product_name text');
+select public._rq_add_col_if_missing('user_activity_logs', 'category_name', 'category_name text');
 
 create index if not exists idx_activity_created_at on public.user_activity_logs (created_at desc);
 create index if not exists idx_activity_event_type on public.user_activity_logs (event_type);
 create index if not exists idx_activity_user_id on public.user_activity_logs (user_id);
 
-alter table public.user_activity_logs enable row level security;
+select public._rq_enable_rls('user_activity_logs');
 
-drop policy if exists "Users can insert own activity logs" on public.user_activity_logs;
-create policy "Users can insert own activity logs"
-  on public.user_activity_logs for insert
-  with check (auth.uid() = user_id);
+select public._rq_ensure_policy(
+  'user_activity_logs',
+  'Users can insert own activity logs',
+  'create policy "Users can insert own activity logs" on public.user_activity_logs for insert with check (auth.uid() = user_id)'
+);
+select public._rq_ensure_policy(
+  'user_activity_logs',
+  'Users can view own activity logs',
+  'create policy "Users can view own activity logs" on public.user_activity_logs for select using (auth.uid() = user_id)'
+);
 
-drop policy if exists "Users can view own activity logs" on public.user_activity_logs;
-create policy "Users can view own activity logs"
-  on public.user_activity_logs for select
-  using (auth.uid() = user_id);
-
--- 12. Live Per-Customer Cart Sessions (Name + Callable Phone + Item Names + Total)
+-- 12. Live Per-Customer Cart Sessions
 create table if not exists public.cart_sessions (
   id uuid primary key default gen_random_uuid(),
   session_key text unique not null,
@@ -825,18 +1015,18 @@ create table if not exists public.cart_sessions (
   created_at timestamptz not null default now()
 );
 
-alter table public.cart_sessions add column if not exists item_names text;
+select public._rq_add_col_if_missing('cart_sessions', 'item_names', 'item_names text');
 
 create index if not exists idx_cart_sessions_updated on public.cart_sessions (updated_at desc);
 create index if not exists idx_cart_sessions_status on public.cart_sessions (status);
 
-alter table public.cart_sessions enable row level security;
+select public._rq_enable_rls('cart_sessions');
 
-drop policy if exists "Users can manage own cart sessions" on public.cart_sessions;
-create policy "Users can manage own cart sessions"
-  on public.cart_sessions for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+select public._rq_ensure_policy(
+  'cart_sessions',
+  'Users can manage own cart sessions',
+  'create policy "Users can manage own cart sessions" on public.cart_sessions for all using (auth.uid() = user_id) with check (auth.uid() = user_id)'
+);
 
 -- 12B. Admin In-App & Outside-App Broadcast Popups / Notifications
 create table if not exists public.app_popups (
@@ -854,42 +1044,37 @@ create table if not exists public.app_popups (
   expires_at timestamptz
 );
 
-alter table public.app_popups enable row level security;
+select public._rq_enable_rls('app_popups');
 
-drop policy if exists "Users can view active app popups" on public.app_popups;
-create policy "Users can view active app popups"
-  on public.app_popups for select
-  using (
-    is_active = true
-    and (target_user_id is null or auth.uid() = target_user_id)
-  );
+select public._rq_ensure_policy(
+  'app_popups',
+  'Users can view active app popups',
+  'create policy "Users can view active app popups" on public.app_popups for select using (is_active = true and (target_user_id is null or auth.uid() = target_user_id))'
+);
 
--- 13. Enable Supabase Realtime across all live control & analytics tables
+-- 13. Enable Supabase Realtime ONLY for tables not yet published (no lock on active tables)
 do $$
-begin alter publication supabase_realtime add table public.app_popups; exception when duplicate_object then null; end $$;
-do $$
-begin alter publication supabase_realtime add table public.profiles; exception when duplicate_object then null; end $$;
-do $$
-begin alter publication supabase_realtime add table public.store_settings; exception when duplicate_object then null; end $$;
-do $$
-begin alter publication supabase_realtime add table public.app_config; exception when duplicate_object then null; end $$;
-do $$
-begin alter publication supabase_realtime add table public.categories; exception when duplicate_object then null; end $$;
-do $$
-begin alter publication supabase_realtime add table public.products; exception when duplicate_object then null; end $$;
-do $$
-begin alter publication supabase_realtime add table public.featured_spotlights; exception when duplicate_object then null; end $$;
-do $$
-begin alter publication supabase_realtime add table public.orders; exception when duplicate_object then null; end $$;
-do $$
-begin alter publication supabase_realtime add table public.vendor_order_splits; exception when duplicate_object then null; end $$;
-do $$
-begin alter publication supabase_realtime add table public.user_activity_logs; exception when duplicate_object then null; end $$;
-do $$
-begin alter publication supabase_realtime add table public.cart_sessions; exception when duplicate_object then null; end $$;
+declare
+  t text;
+  pub_tables text[] := array[
+    'app_popups', 'profiles', 'store_settings', 'app_config',
+    'categories', 'products', 'featured_spotlights', 'orders',
+    'vendor_order_splits', 'user_activity_logs', 'cart_sessions'
+  ];
+begin
+  foreach t in array pub_tables loop
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = t
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    end if;
+  end loop;
+end $$;
 
--- 14. Master Operations Views (Complete A-to-Z Visibility in Supabase Dashboard with IST Times)
--- Drop existing views cleanly first so column additions never trigger 42P16 rename errors
+-- 14. Master Operations Views (Drop & recreate views safely; never lock base tables)
 drop view if exists public.v_customer_master cascade;
 drop view if exists public.v_customer_live_carts cascade;
 drop view if exists public.v_customer_behavior_feed cascade;
@@ -1151,25 +1336,27 @@ insert into public.orders (
   110, 6, 5, 20, 141, 'UPI on Seat Delivery', 'pending_vendor'
 ) on conflict (order_code) do nothing;
 
--- 16. LIVE SUPABASE CONTROL & GHOST-TRACKING CHEAT SHEET (Run individually in SQL Editor)
---   View 360° Customer Directory + Carts + Contacts:  select * from public.v_customer_master;
---   Watch Every User Click / Search / Screen (IST):   select * from public.v_customer_behavior_feed limit 100;
---   Watch Live Active Carts + Phone Numbers (IST):     select * from public.v_customer_live_carts;
---   Track All Orders + Vendor Splits + VIP (IST):      select * from public.v_customer_orders_master;
---   Check Item Requests / Train Requests / Support:    select * from public.v_customer_requests_and_support;
---   Category Demand & Revenue Breakdown:               select * from public.v_category_order_analytics;
---   Enable Cloud Voice-to-Text (Groq Whisper Free/Fast): update public.app_config set value = 'gsk_...' where key = 'groq_api_key';
---   Hide/Out-of-stock item:      update public.products set in_stock = false where id = 'bisleri-1l';
---   Restock or re-price item:    update public.products set in_stock = true, price = 18 where id = 'bisleri-1l';
---   Add new product:             insert into public.products (category_id, name, brand, unit, price, mrp, image_url, sort_order) values ('snacks', 'New Item', 'Brand', '50 g', 25, 30, '/products/kurkure-masala-munch.png', 77);
---   Add Featured Brand card:     insert into public.featured_spotlights (id, product_id, brand_name, badge, headline, theme_color, sort_order) values ('spot-boat', 'tws-earbuds', 'BOAT', '55% OFF', 'boAt Airdopes TWS', 'violet', 5);
---   Close store (Unavailable):   update public.store_settings set is_open = false, closed_message = 'Due to high demand' where station_code = 'ANVT';
---   Re-open store:               update public.store_settings set is_open = true where station_code = 'ANVT';
---   Pause ordering for 1 user:   update public.profiles set allow_ordering = false where phone = '+91 9876543210';
---   Give VIP free delivery:      update public.profiles set vip_priority = true, custom_delivery_fee = 0 where phone = '+91 9876543210';
---   Log customer call outcome:   update public.profiles set call_status = 'called_confirmed', admin_notes = 'Confirmed seat B3-24' where phone = '+91 9876543210';
---   Block a user completely:     update public.profiles set is_blocked = true where phone = '+91 9876543210';
+-- ============================================================================
+-- LIVE SUPABASE CONTROL, BROADCAST POPUPS & GHOST-TRACKING CHEAT SHEET
+-- ============================================================================
+-- 1) Send Instant Popup INSIDE App + Notification OUTSIDE App (All Users):
+--    insert into public.app_popups (title, message, cta_label, send_inside, send_outside, is_active)
+--    values ('Express Halts Open!', 'Order snacks & Dolo 650 directly to your berth at ANVT.', 'Shop Now', true, true, true);
+--
+-- 2) Targeted Popup to One Passenger by Mobile Number:
+--    insert into public.app_popups (title, message, target_phone, send_inside, send_outside, is_active)
+--    values ('Order Update', 'Runner is near your coach!', '9876543210', true, true, true);
+--
+-- 3) View 360° Customer Directory / Live Carts / Behavior Feed / Orders:
+--    select * from public.v_customer_master;
+--    select * from public.v_customer_live_carts;
+--    select * from public.v_customer_behavior_feed limit 100;
+--    select * from public.v_customer_orders_master;
 -- ============================================================================
 
--- CRITICAL: Reload PostgREST schema cache immediately so new columns are visible right away!
+-- Clean up temporary DDL guard helpers so public schema stays tidy
+drop function if exists public._rq_add_col_if_missing(text, text, text);
+drop function if exists public._rq_enable_rls(text);
+drop function if exists public._rq_ensure_policy(text, text, text);
+
 notify pgrst, 'reload schema';

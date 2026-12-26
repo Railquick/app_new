@@ -412,6 +412,7 @@ const TypingSearchField: React.FC<{
 
       setTypedText('');
       const timer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         const current = phrases[phraseIdx];
         if (pauseTicks > 0) {
           pauseTicks -= 1;
@@ -1399,7 +1400,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
       const t = setInterval(() => {
         if (typeof document !== 'undefined' && document.hidden) return;
         setHeroSlideIdx((i) => (i + 1) % HOME_ALL_SLIDES.length);
-      }, 4500);
+      }, 6500);
       return () => clearInterval(t);
     }
     const len = activeCatSlides.length;
@@ -1407,7 +1408,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
     const t = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       setCatSlideIdx((i) => (i + 1) % len);
-    }, 4500);
+    }, 6500);
     return () => clearInterval(t);
   }, [selectedCategory, searchQuery, isCheckoutOpen, trackingOrder, activeCatSlides.length]);
 
@@ -1899,9 +1900,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
             loading="eager"
             decoding="async"
             className={`w-[82%] h-[82%] object-contain ${
-              isDark
-                ? 'rounded-xl drop-shadow-[0_6px_12px_rgba(15,23,42,0.16)]'
-                : 'mix-blend-multiply'
+              isDark ? 'rounded-xl' : 'mix-blend-multiply'
             }`}
           />
 
@@ -2127,7 +2126,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
           if (s.styleVariant === 'editorial') {
             return (
               <div className="flex flex-col items-center">
-                <span className="px-2.5 py-0.5 rounded-full bg-black/35 backdrop-blur-xs border border-white/25 text-white text-[9.5px] font-black uppercase tracking-[0.16em] shadow-xs">
+                <span className="px-2.5 py-0.5 rounded-full bg-black/45 border border-white/25 text-white text-[9.5px] font-black uppercase tracking-[0.16em] shadow-xs">
                   {s.eyebrow}
                 </span>
                 <div className="mt-1.5 flex flex-col items-center leading-none">
@@ -2911,7 +2910,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                         }}
                         className="relative w-full h-full shrink-0 flex flex-col items-center justify-start pt-4 pb-10 px-12 text-center overflow-hidden cursor-pointer"
                       >
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 backdrop-blur-xs border border-teal-200/35 text-teal-100 text-[9px] font-black uppercase tracking-[0.16em] shadow-xs">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 border border-teal-200/35 text-teal-100 text-[9px] font-black uppercase tracking-[0.16em] shadow-xs">
                           <ShieldCheck className="w-3.5 h-3.5 text-[#D9F94C]" />
                           <span>{s.eyebrow}</span>
                         </span>
@@ -4620,7 +4619,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                                     decoding="async"
                                     src={feat.subImage}
                                     alt=""
-                                    className="pointer-events-none relative z-10 h-[56px] w-[50px] object-contain -mr-3 drop-shadow-[0_4px_6px_rgba(15,23,42,0.18)]"
+                                    className="pointer-events-none relative z-10 h-[56px] w-[50px] object-contain -mr-3"
                                   />
                                 )}
                                 <img
@@ -4628,7 +4627,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                                   decoding="async"
                                   src={feat.image}
                                   alt={feat.label}
-                                  className="relative z-20 h-[68px] w-[62px] object-contain drop-shadow-[0_6px_10px_rgba(15,23,42,0.22)]"
+                                  className="relative z-20 h-[68px] w-[62px] object-contain"
                                 />
                               </div>
                             </button>
@@ -5142,7 +5141,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setTrackingOrder(activeLiveOrder)}
-                className="w-full rounded-[20px] bg-[#092914]/95 backdrop-blur-md border border-[#22C55E]/40 border-b-[4px] border-b-[#041509] text-white px-4 py-2.5 shadow-[0_12px_28px_rgba(6,78,27,0.42)] flex items-center justify-between gap-2.5 cursor-pointer active:scale-[0.985] transition-transform"
+                className="w-full rounded-[20px] bg-[#092914] border border-[#22C55E]/40 border-b-[4px] border-b-[#041509] text-white px-4 py-2.5 shadow-[0_12px_28px_rgba(6,78,27,0.42)] flex items-center justify-between gap-2.5 cursor-pointer active:scale-[0.985] transition-transform"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <span className="relative flex h-3 w-3 shrink-0">
@@ -5768,7 +5767,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-end justify-center"
+            className="fixed inset-0 z-50 bg-black/70 flex items-end justify-center"
             onClick={() => setSeatModalOpen(false)}
           >
             <motion.div
