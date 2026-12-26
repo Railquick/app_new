@@ -23,6 +23,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 import java.io.BufferedReader;
 import java.io.InputStream;
@@ -70,22 +71,24 @@ public class RailQuickAuthPlugin extends Plugin {
             return;
         }
 
+        String hashedNonce = sha256Hex(rawNonce);
+        // Primary native flow for explicit button tap: shows Android's in-app Google Account sheet without One-Tap cooldown
+        trySignInWithGoogleOption(activity, clientId, hashedNonce, call);
+    }
+
+    private void trySignInWithGoogleOption(
+            Activity activity,
+            String clientId,
+            String hashedNonce,
+            PluginCall call) {
         try {
             CredentialManager credentialManager = CredentialManager.create(activity);
-            GetGoogleIdOption.Builder optBuilder = new GetGoogleIdOption.Builder()
-                    .setFilterByAuthorizedAccounts(false)
-                    .setServerClientId(clientId)
-                    .setAutoSelectEnabled(true);
-
-            String hashedNonce = sha256Hex(rawNonce);
+            GetSignInWithGoogleOption.Builder btnBuilder = new GetSignInWithGoogleOption.Builder(clientId);
             if (hashedNonce != null) {
-                optBuilder.setNonce(hashedNonce);
+                btnBuilder.setNonce(hashedNonce);
             }
-
-            GetGoogleIdOption googleIdOption = optBuilder.build();
-
             GetCredentialRequest request = new GetCredentialRequest.Builder()
-                    .addCredentialOption(googleIdOption)
+                    .addCredentialOption(btnBuilder.build())
                     .build();
 
             credentialManager.getCredentialAsync(
@@ -96,19 +99,70 @@ public class RailQuickAuthPlugin extends Plugin {
                     new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
                         @Override
                         public void onResult(GetCredentialResponse result) {
-                            Credential credential = result.getCredential();
-                            if (credential instanceof CustomCredential
-                                    && credential.getType().equals(
-                                            GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)) {
-                                try {
-                                    GoogleIdTokenCredential tokenCred =
-                                            GoogleIdTokenCredential.createFrom(credential.getData());
-                                    JSObject out = new JSObject();
-                                    out.put("success", true);
-                                    out.put("idToken", tokenCred.getIdToken());
-                                    call.resolve(out);
-                                    return;
-                                } catch (Exception ignored) {}
+                            if (resolveGoogleIdTokenResult(result, call)) {
+                                return;
+                            }
+                            tryGetGoogleIdOption(activity, clientId, hashedNonce, "Unexpected credential format", call);
+                        }
+
+                        @Override
+                        public void onError(GetCredentialException e) {
+                            if (e instanceof GetCredentialCancellationException) {
+                                JSObject out = new JSObject();
+                                out.put("success", false);
+                                out.put("cancelled", true);
+                                out.put("errorType", e.getType());
+                                out.put("reason", "Google sign-in cancelled.");
+                                call.resolve(out);
+                                return;
+                            }
+                            String primaryErr = e.getMessage() != null ? e.getMessage() : e.getType();
+                            tryGetGoogleIdOption(activity, clientId, hashedNonce, primaryErr, call);
+                        }
+                    }
+            );
+        } catch (Exception e) {
+            tryGetGoogleIdOption(
+                    activity,
+                    clientId,
+                    hashedNonce,
+                    e.getMessage() != null ? e.getMessage() : "SignInWithGoogle unavailable",
+                    call
+            );
+        }
+    }
+
+    private void tryGetGoogleIdOption(
+            Activity activity,
+            String clientId,
+            String hashedNonce,
+            String previousReason,
+            PluginCall call) {
+        try {
+            CredentialManager credentialManager = CredentialManager.create(activity);
+            GetGoogleIdOption.Builder optBuilder = new GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(clientId)
+                    .setAutoSelectEnabled(false);
+
+            if (hashedNonce != null) {
+                optBuilder.setNonce(hashedNonce);
+            }
+
+            GetCredentialRequest request = new GetCredentialRequest.Builder()
+                    .addCredentialOption(optBuilder.build())
+                    .build();
+
+            credentialManager.getCredentialAsync(
+                    activity,
+                    request,
+                    new CancellationSignal(),
+                    ContextCompat.getMainExecutor(activity),
+                    new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                        @Override
+                        public void onResult(GetCredentialResponse result) {
+                            if (resolveGoogleIdTokenResult(result, call)) {
+                                return;
                             }
                             JSObject fallback = new JSObject();
                             fallback.put("success", false);
@@ -127,7 +181,10 @@ public class RailQuickAuthPlugin extends Plugin {
                                 out.put("fallbackRequired", true);
                             }
                             out.put("errorType", e.getType());
-                            out.put("reason", e.getMessage() != null ? e.getMessage() : "Credential error");
+                            String secondaryErr = e.getMessage() != null ? e.getMessage() : e.getType();
+                            out.put("reason", previousReason != null && !previousReason.isEmpty()
+                                    ? previousReason + " | " + secondaryErr
+                                    : secondaryErr);
                             call.resolve(out);
                         }
                     }
@@ -139,6 +196,22 @@ public class RailQuickAuthPlugin extends Plugin {
             res.put("reason", e.getMessage() != null ? e.getMessage() : "Credential Manager unavailable");
             call.resolve(res);
         }
+    }
+
+    private boolean resolveGoogleIdTokenResult(GetCredentialResponse result, PluginCall call) {
+        Credential credential = result.getCredential();
+        if (credential instanceof CustomCredential
+                && credential.getType().equals(GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)) {
+            try {
+                GoogleIdTokenCredential tokenCred = GoogleIdTokenCredential.createFrom(credential.getData());
+                JSObject out = new JSObject();
+                out.put("success", true);
+                out.put("idToken", tokenCred.getIdToken());
+                call.resolve(out);
+                return true;
+            } catch (Exception ignored) {}
+        }
+        return false;
     }
 
     @PluginMethod

@@ -201,51 +201,42 @@ function generateOAuthNonce(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-const NATIVE_CM_SKIP_KEY = 'rq_skip_cm_until_v1';
-
 export async function signInWithGoogleOAuth() {
   const native = isCapacitorNative();
 
-  // 1) Inside Android APK: try Native Google Credential Manager (unless recently flagged unconfigured)
+  // Clear any stale skip marker from prior builds so native Credential Manager ALWAYS runs first
   if (native) {
-    let skipCm = false;
     try {
-      const until = Number(window.localStorage.getItem(NATIVE_CM_SKIP_KEY) || 0);
-      skipCm = Date.now() < until;
+      window.localStorage.removeItem('rq_skip_cm_until_v1');
     } catch {}
 
-    if (!skipCm) {
-      try {
-        const rawNonce = generateOAuthNonce();
-        const nativeRes = await RailQuickAuth.getGoogleIdToken({
-          clientId: googleClientId,
+    try {
+      const rawNonce = generateOAuthNonce();
+      const nativeRes = await RailQuickAuth.getGoogleIdToken({
+        clientId: googleClientId,
+        nonce: rawNonce,
+      });
+      if (nativeRes.cancelled) {
+        return { data: null, error: { message: 'Google sign-in cancelled.' } };
+      }
+      if (nativeRes.success && nativeRes.idToken) {
+        const { data, error } = await supabase.auth.signInWithIdToken({
+          provider: 'google',
+          token: nativeRes.idToken,
           nonce: rawNonce,
         });
-        if (nativeRes.cancelled) {
-          return { data: null, error: { message: 'Google sign-in cancelled.' } };
+        if (!error && data?.session) {
+          window.dispatchEvent(new CustomEvent('railquick:oauth-done'));
+          return { data, error: null };
         }
-        if (nativeRes.success && nativeRes.idToken) {
-          const { data, error } = await supabase.auth.signInWithIdToken({
-            provider: 'google',
-            token: nativeRes.idToken,
-            nonce: rawNonce,
-          });
-          if (!error && data?.session) {
-            return { data, error: null };
-          }
-          // Skip failing CredentialManager briefly so fallback opens immediately
-          try {
-            window.localStorage.setItem(NATIVE_CM_SKIP_KEY, String(Date.now() + 6 * 3600 * 1000));
-          } catch {}
-        } else if (nativeRes.fallbackRequired) {
-          const reason = String(nativeRes.reason || '').toLowerCase();
-          if (reason.includes('developer') || reason.includes('no credential') || reason.includes('configure')) {
-            try {
-              window.localStorage.setItem(NATIVE_CM_SKIP_KEY, String(Date.now() + 6 * 3600 * 1000));
-            } catch {}
-          }
+        if (error) {
+          console.warn('[RailQuickAuth] signInWithIdToken failed:', error.message);
         }
-      } catch {}
+      } else if (nativeRes.reason) {
+        console.warn('[RailQuickAuth] Credential Manager fallback:', nativeRes.reason);
+      }
+    } catch (e: any) {
+      console.warn('[RailQuickAuth] Native auth exception:', e?.message || e);
     }
   }
 
