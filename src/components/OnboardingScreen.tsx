@@ -106,36 +106,40 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
 
   return (
     <div
-      className={`min-h-dvh w-full flex flex-col overflow-hidden relative transition-colors ${
+      className={`min-h-dvh w-full flex flex-col justify-between overflow-x-clip relative transition-colors ${
         isDark ? 'bg-[#0C0F14] text-white' : 'bg-white text-[#0F172A]'
       }`}
     >
-      {/* Top Full-Bleed Photographic Header — scales dynamically across compact & tall phones */}
-      <div className="relative h-[clamp(185px,36dvh,308px)] shrink-0 w-full overflow-hidden bg-slate-900">
+      {/* Top Full-Bleed Real Photographic Hero — generous stage height so train & runner art stay clearly visible */}
+      <div className="relative flex-1 min-h-[45dvh] w-full overflow-hidden bg-slate-900">
         <AnimatePresence mode="wait">
           <motion.img
             key={heroMedia.src}
             src={heroMedia.src}
             alt={heroMedia.alt}
-            initial={{ opacity: 0.4, scale: 1.04 }}
+            initial={{ opacity: 0.4, scale: 1.03 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0.4 }}
-            transition={{ duration: 0.32, ease: 'easeOut' }}
+            transition={{ duration: 0.28, ease: 'easeOut' }}
             className={`absolute inset-0 w-full h-full object-cover ${heroMedia.objectPosition}`}
           />
         </AnimatePresence>
 
-        {/* Top scrim for clean controls legibility + bottom seam blend into sheet */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/50 via-black/20 to-transparent z-10" />
+        {/* Top scrim for pill contrast + bottom soft transition into compact sheet */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/45 via-black/15 to-transparent z-10" />
         <div
-          className={`pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t ${
-            isDark ? 'from-[#12161E] via-[#12161E]/50' : 'from-white via-white/40'
+          className={`pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t ${
+            isDark ? 'from-[#12161E] via-[#12161E]/45' : 'from-white via-white/35'
           } to-transparent z-10`}
         />
 
-        {/* Safe-area Top Bar */}
-        <div className="relative z-20 pt-safe-3.5 px-4 flex items-center justify-between min-h-[44px]">
-          {step === 'phone' ? (
+        {/* Safe-area Top Bar (no extra RailQuick badge on Step 1; crisp Back arrow on Step 2) */}
+        <div
+          className={`relative z-20 pt-safe-3.5 px-4 flex items-center min-h-[44px] ${
+            step === 'phone' ? 'justify-between' : 'justify-end'
+          }`}
+        >
+          {step === 'phone' && (
             <button
               type="button"
               onClick={() => {
@@ -147,64 +151,54 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             >
               <ArrowLeft className="w-4.5 h-4.5 stroke-[2.4]" />
             </button>
-          ) : (
-            <span className="px-3.5 py-1.5 rounded-full bg-white/95 backdrop-blur text-[12.5px] font-black tracking-tight text-[#0C831F] shadow-sm">
-              RailQuick
-            </span>
           )}
 
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 backdrop-blur text-[11px] font-extrabold text-[#0C831F] shadow-sm border border-emerald-950/5">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] animate-pulse" />
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 text-[11px] font-extrabold text-[#0C831F] shadow-sm border border-emerald-950/5">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
             <span>1,30,000+ Waitlisted</span>
           </div>
         </div>
       </div>
 
-      {/* Native-Mobile Rounded Bottom Sheet — scrollable above keyboard, thumb-zone CTA pinned at bottom */}
+      {/* Compact Snug Native Bottom Card — sits cleanly low so the full backdrop photo stays visible */}
       <motion.div
-        initial={{ y: 16, opacity: 0 }}
+        initial={{ y: 14, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
-        transition={{ duration: 0.24 }}
-        className={`relative z-20 flex-1 min-h-0 -mt-6 rounded-t-[30px] px-5 pt-3 pb-safe-5 shadow-[0_-16px_42px_rgba(15,23,42,0.14)] border-t flex flex-col overflow-y-auto ${
+        transition={{ duration: 0.22 }}
+        className={`relative z-20 shrink-0 -mt-6 rounded-t-[28px] px-5 pt-3.5 pb-safe-4 shadow-[0_-16px_42px_rgba(15,23,42,0.14)] border-t ${
           isDark ? 'bg-[#12161E] border-white/10' : 'bg-white border-slate-100'
         }`}
       >
-        {/* Subtle Phone Sheet Handle Pill */}
         <div
           aria-hidden="true"
-          className={`w-10 h-1 rounded-full mx-auto mb-3.5 shrink-0 ${
+          className={`w-10 h-1 rounded-full mx-auto mb-3 ${
             isDark ? 'bg-white/15' : 'bg-slate-200'
           }`}
         />
 
         {step === 'name' ? (
-          <form onSubmit={handleNextStep} className="flex-1 flex flex-col">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <div className="flex items-center gap-1.5">
-                <span className="h-1.5 w-7 rounded-full bg-[#0C831F]" />
-                <span className={`h-1.5 w-2.5 rounded-full ${isDark ? 'bg-white/15' : 'bg-slate-200'}`} />
-              </div>
-              <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-400">
-                Step 1 of 2
-              </span>
+          <form onSubmit={handleNextStep}>
+            <div className="flex items-center gap-1.5 mb-2">
+              <span className="h-1.5 w-6 rounded-full bg-[#0C831F]" />
+              <span className={`h-1.5 w-2 rounded-full ${isDark ? 'bg-white/15' : 'bg-slate-200'}`} />
             </div>
 
-            <h1 className="text-[clamp(21px,5.6vw,25px)] font-black tracking-[-0.025em] leading-[1.18]">
+            <h1 className="text-[22px] font-black tracking-[-0.025em] leading-[1.18]">
               What do we call you?
             </h1>
-            <p className={`mt-1 text-[13px] font-medium leading-snug ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+            <p className={`mt-1 text-[12.5px] font-medium leading-snug ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
               Used on your berth delivery badge &amp; express updates
             </p>
 
             <div
-              className={`mt-5 h-[56px] w-full rounded-[18px] border-[1.5px] px-3.5 flex items-center gap-3 transition-all ${
+              className={`mt-3.5 h-[52px] w-full rounded-[16px] border-[1.5px] px-3.5 flex items-center gap-2.5 transition-all ${
                 isDark
                   ? 'bg-[#191E28] border-white/12 focus-within:border-[#22C55E] focus-within:ring-[3px] focus-within:ring-[#22C55E]/15'
                   : 'bg-[#F8FAFC] border-slate-200/90 focus-within:bg-white focus-within:border-[#0C831F] focus-within:ring-[3px] focus-within:ring-[#0C831F]/12'
               }`}
             >
               <div
-                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
                   isNameValid
                     ? 'bg-emerald-500/15 text-[#0C831F]'
                     : isDark
@@ -212,7 +206,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                     : 'bg-slate-200/70 text-slate-500'
                 }`}
               >
-                <UserIcon className="w-[17px] h-[17px]" />
+                <UserIcon className="w-[16px] h-[16px]" />
               </div>
               <input
                 ref={nameRef}
@@ -222,7 +216,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                   setNameInput(e.target.value);
                   if (errorMsg) setErrorMsg(null);
                 }}
-                placeholder="Enter your full or first name"
+                placeholder="Enter your name"
                 autoComplete="name"
                 maxLength={40}
                 className={`flex-1 min-w-0 bg-transparent text-[16px] font-bold outline-none ${
@@ -231,9 +225,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                     : 'text-[#0F172A] placeholder:text-slate-400 placeholder:font-medium'
                 }`}
               />
-              {isNameValid && !nameInput.length ? null : isNameValid ? (
-                <CheckCircle2 className="w-4.5 h-4.5 text-[#0C831F] shrink-0" />
-              ) : null}
+              {isNameValid && <CheckCircle2 className="w-4 h-4 text-[#0C831F] shrink-0" />}
               {nameInput.length > 0 && (
                 <button
                   type="button"
@@ -253,54 +245,47 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             </div>
 
             {(errorMsg || livePhoneHint) && (
-              <p className="mt-2.5 text-[12.5px] font-semibold text-red-500">
+              <p className="mt-2 text-[12px] font-semibold text-red-500">
                 {errorMsg || livePhoneHint}
               </p>
             )}
 
-            <div className="mt-auto pt-5">
-              <motion.button
-                whileTap={isNameValid ? { scale: 0.985, y: 1 } : undefined}
-                type="submit"
-                disabled={!isNameValid}
-                className={`w-full h-[54px] rounded-[18px] text-[15.5px] font-black transition-all flex items-center justify-center cursor-pointer ${
-                  isNameValid
-                    ? 'bg-[#0C831F] hover:bg-[#0A6E1A] text-white border border-[#075813] border-b-[4px] border-b-[#05450E] shadow-[0_8px_20px_rgba(12,131,31,0.22)]'
-                    : isDark
-                    ? 'bg-white/10 text-slate-500 border border-white/5 cursor-not-allowed'
-                    : 'bg-[#E5E7EB] text-[#9CA3AF] border border-slate-200 cursor-not-allowed'
-                }`}
-              >
-                Continue
-              </motion.button>
+            <motion.button
+              whileTap={isNameValid ? { scale: 0.985, y: 1 } : undefined}
+              type="submit"
+              disabled={!isNameValid}
+              className={`mt-3.5 w-full h-[50px] rounded-[16px] text-[15px] font-black transition-all flex items-center justify-center cursor-pointer ${
+                isNameValid
+                  ? 'bg-[#0C831F] hover:bg-[#0A6E1A] text-white border border-[#075813] border-b-[4px] border-b-[#05450E] shadow-[0_8px_20px_rgba(12,131,31,0.22)]'
+                  : isDark
+                  ? 'bg-white/10 text-slate-500 border border-white/5 cursor-not-allowed'
+                  : 'bg-[#E5E7EB] text-[#9CA3AF] border border-slate-200 cursor-not-allowed'
+              }`}
+            >
+              Continue
+            </motion.button>
 
-              <p className="mt-3 text-center text-[11.5px] font-semibold text-slate-400 inline-flex w-full items-center justify-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#0C831F] shrink-0" />
-                <span>1,30,000+ customers waitlisted across India</span>
-              </p>
-            </div>
+            <p className="mt-2.5 text-center text-[11px] font-semibold text-slate-400 inline-flex w-full items-center justify-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#0C831F] shrink-0" />
+              <span>1,30,000+ customers waitlisted across India</span>
+            </p>
           </form>
         ) : (
-          <form onSubmit={handleSubmit} className="flex-1 flex flex-col">
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <div className="flex items-center gap-1.5">
-                <span className="h-1.5 w-2.5 rounded-full bg-[#0C831F]/35" />
-                <span className="h-1.5 w-7 rounded-full bg-[#0C831F]" />
-              </div>
-              <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#0C831F]">
-                Step 2 of 2
-              </span>
+          <form onSubmit={handleSubmit}>
+            <div className="flex items-center gap-1.5 mb-2">
+              <span className="h-1.5 w-2 rounded-full bg-[#0C831F]/35" />
+              <span className="h-1.5 w-6 rounded-full bg-[#0C831F]" />
             </div>
 
-            <h1 className="text-[clamp(21px,5.6vw,25px)] font-black tracking-[-0.025em] leading-[1.18]">
+            <h1 className="text-[22px] font-black tracking-[-0.025em] leading-[1.18]">
               Add your mobile number
             </h1>
-            <p className={`mt-1 text-[13px] font-medium leading-snug ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+            <p className={`mt-1 text-[12.5px] font-medium leading-snug ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
               Runner coordinates your coach &amp; berth handoff on this number
             </p>
 
             <div
-              className={`mt-5 h-[56px] w-full rounded-[18px] border-[1.5px] px-3.5 flex items-center transition-all ${
+              className={`mt-3.5 h-[52px] w-full rounded-[16px] border-[1.5px] px-3.5 flex items-center transition-all ${
                 isDark
                   ? 'bg-[#191E28] border-white/12 focus-within:border-[#22C55E] focus-within:ring-[3px] focus-within:ring-[#22C55E]/15'
                   : 'bg-[#F8FAFC] border-slate-200/90 focus-within:bg-white focus-within:border-[#0C831F] focus-within:ring-[3px] focus-within:ring-[#0C831F]/12'
@@ -334,7 +319,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
                 }`}
               />
               {isPhoneValid && (
-                <CheckCircle2 className="w-4.5 h-4.5 text-[#0C831F] shrink-0 mr-1" />
+                <CheckCircle2 className="w-4 h-4 text-[#0C831F] shrink-0 mr-1" />
               )}
               {phoneInput.length > 0 && (
                 <button
@@ -355,39 +340,37 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             </div>
 
             {(errorMsg || livePhoneHint) && (
-              <p className="mt-2.5 text-[12.5px] font-semibold text-red-500">
+              <p className="mt-2 text-[12px] font-semibold text-red-500">
                 {errorMsg || livePhoneHint}
               </p>
             )}
 
-            <div className="mt-auto pt-5">
-              <motion.button
-                whileTap={isPhoneValid && !saving ? { scale: 0.985, y: 1 } : undefined}
-                type="submit"
-                disabled={!isPhoneValid || saving}
-                className={`w-full h-[54px] rounded-[18px] text-[15.5px] font-black transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                  isPhoneValid && !saving
-                    ? 'bg-[#0C831F] hover:bg-[#0A6E1A] text-white border border-[#075813] border-b-[4px] border-b-[#05450E] shadow-[0_8px_20px_rgba(12,131,31,0.22)]'
-                    : isDark
-                    ? 'bg-white/10 text-slate-500 border border-white/5 cursor-not-allowed'
-                    : 'bg-[#E5E7EB] text-[#9CA3AF] border border-slate-200 cursor-not-allowed'
-                }`}
-              >
-                {saving ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Continue</span>
-                  </>
-                ) : (
-                  'Continue'
-                )}
-              </motion.button>
+            <motion.button
+              whileTap={isPhoneValid && !saving ? { scale: 0.985, y: 1 } : undefined}
+              type="submit"
+              disabled={!isPhoneValid || saving}
+              className={`mt-3.5 w-full h-[50px] rounded-[16px] text-[15px] font-black transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                isPhoneValid && !saving
+                  ? 'bg-[#0C831F] hover:bg-[#0A6E1A] text-white border border-[#075813] border-b-[4px] border-b-[#05450E] shadow-[0_8px_20px_rgba(12,131,31,0.22)]'
+                  : isDark
+                  ? 'bg-white/10 text-slate-500 border border-white/5 cursor-not-allowed'
+                  : 'bg-[#E5E7EB] text-[#9CA3AF] border border-slate-200 cursor-not-allowed'
+              }`}
+            >
+              {saving ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Continue</span>
+                </>
+              ) : (
+                'Continue'
+              )}
+            </motion.button>
 
-              <p className="mt-3 text-center text-[11.5px] font-semibold text-slate-400 inline-flex w-full items-center justify-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#0C831F] shrink-0" />
-                <span>1,30,000+ customers waitlisted across India</span>
-              </p>
-            </div>
+            <p className="mt-2.5 text-center text-[11px] font-semibold text-slate-400 inline-flex w-full items-center justify-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#0C831F] shrink-0" />
+              <span>1,30,000+ customers waitlisted across India</span>
+            </p>
           </form>
         )}
       </motion.div>

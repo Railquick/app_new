@@ -47,7 +47,7 @@ import { AccountSheet } from './components/AccountSheet';
 import { ProductDetailSheet } from './components/ProductDetailSheet';
 import { MaintenanceScreen } from './components/MaintenanceScreen';
 import { VendorPortalScreen } from './components/VendorPortalScreen';
-import { apiFetch, resolveApiUrl } from './lib/api';
+import { apiFetch, resolveApiUrl, safeParseJson } from './lib/api';
 import { FALLBACK_CATEGORIES, FALLBACK_PRODUCTS } from '../server/catalogFallback';
 
 const DEFAULT_STORE: StoreSettings = {
@@ -244,14 +244,29 @@ export function App() {
     try {
       const url = forceFresh ? '/api/store-status?fresh=1' : '/api/store-status';
       const res = await fetch(resolveApiUrl(url));
-      const json = await res.json();
-      if (json.store && isNewPayload('store', json.store)) {
+      const json = await safeParseJson<any>(res);
+      if (json?.store && isNewPayload('store', json.store)) {
         setStoreSettings(json.store);
+        return typeof json.store.is_open === 'boolean' ? json.store.is_open : null;
       }
-      if (json.config && isNewPayload('config', json.config)) {
+      if (json?.config && isNewPayload('config', json.config)) {
         setPublicConfig(json.config);
       }
-      return typeof json.store?.is_open === 'boolean' ? json.store.is_open : null;
+      if (json?.store) {
+        return typeof json.store.is_open === 'boolean' ? json.store.is_open : null;
+      }
+    } catch {}
+    // Direct Supabase fallback so APK stays live even when /api is unreachable
+    try {
+      const { data: storeRow } = await supabase
+        .from('store_settings')
+        .select('*')
+        .eq('station_code', 'ANVT')
+        .maybeSingle();
+      if (storeRow && isNewPayload('store', storeRow)) {
+        setStoreSettings(storeRow as StoreSettings);
+      }
+      return typeof storeRow?.is_open === 'boolean' ? storeRow.is_open : null;
     } catch {
       return null;
     }
@@ -260,15 +275,34 @@ export function App() {
   const fetchCatalog = useCallback(async () => {
     try {
       const res = await fetch(resolveApiUrl('/api/catalog'));
-      const json = await res.json();
-      if (Array.isArray(json.categories) && isNewPayload('categories', json.categories)) {
-        setCategories(json.categories);
+      const json = await safeParseJson<any>(res);
+      if (json) {
+        if (Array.isArray(json.categories) && isNewPayload('categories', json.categories)) {
+          setCategories(json.categories);
+        }
+        if (Array.isArray(json.products) && isNewPayload('products', json.products)) {
+          setProducts(json.products);
+        }
+        if (Array.isArray(json.spotlights) && isNewPayload('spotlights', json.spotlights)) {
+          setSpotlights(json.spotlights);
+        }
+        return;
       }
-      if (Array.isArray(json.products) && isNewPayload('products', json.products)) {
-        setProducts(json.products);
+    } catch {}
+    try {
+      const [catRes, prodRes, spotRes] = await Promise.all([
+        supabase.from('categories').select('*').eq('is_active', true).order('sort_order', { ascending: true }),
+        supabase.from('products').select('*').eq('is_available', true).order('sort_order', { ascending: true }),
+        supabase.from('featured_spotlights').select('*').eq('is_active', true).order('sort_order', { ascending: true }),
+      ]);
+      if (Array.isArray(catRes.data) && catRes.data.length > 0 && isNewPayload('categories', catRes.data)) {
+        setCategories(catRes.data as CategoryItem[]);
       }
-      if (Array.isArray(json.spotlights) && isNewPayload('spotlights', json.spotlights)) {
-        setSpotlights(json.spotlights);
+      if (Array.isArray(prodRes.data) && prodRes.data.length > 0 && isNewPayload('products', prodRes.data)) {
+        setProducts(prodRes.data as ProductItem[]);
+      }
+      if (Array.isArray(spotRes.data) && isNewPayload('spotlights', spotRes.data)) {
+        setSpotlights(spotRes.data as FeaturedSpotlightItem[]);
       }
     } catch {}
   }, []);
@@ -283,8 +317,8 @@ export function App() {
       const res = await apiFetch('/api/orders', {
         headers: { 'x-user-id': u.id, 'x-user-email': u.email },
       });
-      const json = await res.json();
-      if (json.success && Array.isArray(json.orders) && isNewPayload('orders', json.orders)) {
+      const json = await safeParseJson<any>(res);
+      if (json?.success && Array.isArray(json.orders) && isNewPayload('orders', json.orders)) {
         const nextOrders: OrderRecord[] = json.orders;
         // Trigger live popup when any order moves from pending_vendor -> confirmed / out_for_delivery / delivered
         for (const ord of nextOrders) {
@@ -753,8 +787,11 @@ export function App() {
       if (isDevPreview) return;
       const u = extractUserProfile(session?.user);
       if (u) {
-        // Never interrupt Splash reveal animation on INITIAL_SESSION — let getSession() Promise complete 2.35s splash cleanly
+        // Never interrupt Splash reveal animation on INITIAL_SESSION or re-render app on routine token refresh
         if (event === 'INITIAL_SESSION' && screenRef.current === 'splash') {
+          return;
+        }
+        if ((event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') && syncedUserKey === u.id) {
           return;
         }
         hydrateUserSessionFast(session?.user);
@@ -906,6 +943,9 @@ export function App() {
     };
     const pollId = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
+      if (screenRef.current === 'login' || screenRef.current === 'onboarding' || screenRef.current === 'splash') {
+        return;
+      }
       syncAll();
     }, 20000);
     const journeyCheckId = setInterval(() => {

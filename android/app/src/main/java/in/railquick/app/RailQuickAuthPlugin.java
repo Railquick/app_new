@@ -72,7 +72,7 @@ public class RailQuickAuthPlugin extends Plugin {
         String clientId = call.getString("clientId", "");
         String rawNonce = call.getString("nonce", "");
         Activity activity = getActivity();
-        if (activity == null || clientId.isEmpty()) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed() || clientId.isEmpty()) {
             JSObject res = new JSObject();
             res.put("success", false);
             res.put("fallbackRequired", true);

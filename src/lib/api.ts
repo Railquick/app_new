@@ -8,6 +8,18 @@ export function resolveApiUrl(input: string): string {
   return input.startsWith('/') ? `${API_BASE}${input}` : `${API_BASE}/${input}`;
 }
 
+export async function safeParseJson<T = any>(res: Response): Promise<T | null> {
+  try {
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.toLowerCase().includes('application/json')) {
+      return null;
+    }
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const baseHeaders: Record<string, string> = {};
   if (init.headers) {

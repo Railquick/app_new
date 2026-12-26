@@ -195,9 +195,14 @@ export const BlinkitOrderTracker: React.FC<BlinkitOrderTrackerProps> = ({
     order.status,
   ]);
 
+  const safeItems = useMemo(
+    () => (Array.isArray(order?.items) ? order.items : []),
+    [order?.items]
+  );
+
   const totalItemsCount = useMemo(
-    () => order.items.reduce((s, it) => s + (it.quantity || 1), 0),
-    [order.items]
+    () => safeItems.reduce((s, it) => s + (it.quantity || 1), 0),
+    [safeItems]
   );
 
   // Strict Stage-Matched Photo Card: shows ONLY the active status photo (no future stage leaks!)
@@ -231,7 +236,7 @@ export const BlinkitOrderTracker: React.FC<BlinkitOrderTrackerProps> = ({
         backdrop: '/assets/tracking-packed.jpg',
         fallback: '/assets/tracking-preparing.jpg',
         stageTag: 'Packing Order',
-        title: `Packing ${order.items.length} item${order.items.length > 1 ? 's' : ''} cleanly at ${order.station_code}`,
+        title: `Packing ${safeItems.length} item${safeItems.length > 1 ? 's' : ''} cleanly at ${order.station_code}`,
       };
     }
     return {
@@ -247,7 +252,7 @@ export const BlinkitOrderTracker: React.FC<BlinkitOrderTrackerProps> = ({
     order.coach,
     order.seat_number,
     order.station_code,
-    order.items.length,
+    safeItems.length,
     order.train_number,
   ]);
 
@@ -801,7 +806,7 @@ export const BlinkitOrderTracker: React.FC<BlinkitOrderTrackerProps> = ({
             >
               <div className="flex items-center gap-3 min-w-0">
                 <div className="flex items-center -space-x-2 shrink-0">
-                  {order.items.slice(0, 3).map((it, i) => (
+                  {safeItems.slice(0, 3).map((it, i) => (
                     <div
                       key={`${it.id}-${i}`}
                       className="w-9 h-9 rounded-xl bg-white border border-slate-200 p-1 flex items-center justify-center shadow-2xs"
@@ -842,7 +847,7 @@ export const BlinkitOrderTracker: React.FC<BlinkitOrderTrackerProps> = ({
                 >
                   <div className="p-4 pt-3 space-y-3">
                     <div className="space-y-2">
-                      {order.items.map((it) => (
+                      {safeItems.map((it) => (
                         <div
                           key={it.id}
                           className={`flex items-center gap-3 p-2.5 rounded-2xl border ${

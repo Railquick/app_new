@@ -1394,22 +1394,6 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
     [selectedCategory]
   );
 
-  useEffect(() => {
-    if (searchQuery) return;
-    if (selectedCategory === 'all') {
-      const t = setInterval(() => {
-        setHeroSlideIdx((i) => (i + 1) % HOME_ALL_SLIDES.length);
-      }, 4200);
-      return () => clearInterval(t);
-    }
-    const len = activeCatSlides.length;
-    if (len <= 1) return;
-    const t = setInterval(() => {
-      setCatSlideIdx((i) => (i + 1) % len);
-    }, 4200);
-    return () => clearInterval(t);
-  }, [selectedCategory, searchQuery, heroSlideIdx, catSlideIdx, activeCatSlides.length]);
-
   const [seatModalOpen, setSeatModalOpen] = useState(false);
   const [editCoach, setEditCoach] = useState(journey.coach);
   const [editSeat, setEditSeat] = useState(journey.seatNumber);
@@ -1418,6 +1402,24 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
   const [suggestedQuery, setSuggestedQuery] = useState<string | null>(null);
   const [trackingOrder, setTrackingOrder] = useState<OrderRecord | null>(null);
   const lastScrollY = useRef(0);
+
+  useEffect(() => {
+    if (searchQuery || isCheckoutOpen || trackingOrder) return;
+    if (selectedCategory === 'all') {
+      const t = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        setHeroSlideIdx((i) => (i + 1) % HOME_ALL_SLIDES.length);
+      }, 4500);
+      return () => clearInterval(t);
+    }
+    const len = activeCatSlides.length;
+    if (len <= 1) return;
+    const t = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setCatSlideIdx((i) => (i + 1) % len);
+    }, 4500);
+    return () => clearInterval(t);
+  }, [selectedCategory, searchQuery, isCheckoutOpen, trackingOrder, activeCatSlides.length]);
 
   useEffect(() => {
     if (externalTrackingOrder) {
@@ -1510,21 +1512,29 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
   }, [journey, userLocation?.city]);
 
   useEffect(() => {
+    let rafId = 0;
     const onScroll = () => {
-      const y = window.scrollY || document.documentElement.scrollTop || 0;
-      const delta = y - lastScrollY.current;
-      if (y < 36) {
-        setNavVisible(true);
-      } else if (delta > 8) {
-        setNavVisible(false);
-      } else if (delta < -6) {
-        setNavVisible(true);
-      }
-      lastScrollY.current = y;
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const y = window.scrollY || document.documentElement.scrollTop || 0;
+        const delta = y - lastScrollY.current;
+        if (y < 36) {
+          setNavVisible((prev) => (prev ? prev : true));
+        } else if (delta > 10) {
+          setNavVisible((prev) => (!prev ? prev : false));
+        } else if (delta < -8) {
+          setNavVisible((prev) => (prev ? prev : true));
+        }
+        lastScrollY.current = y;
+      });
     };
 
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', onScroll);
+    };
   }, []);
 
   useEffect(() => {
@@ -1892,6 +1902,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
             src={product.image_url}
             alt={product.name}
             loading="lazy"
+            decoding="async"
             className={`w-[82%] h-[82%] object-contain transition-transform duration-200 hover:scale-105 ${
               isDark
                 ? 'rounded-xl drop-shadow-[0_6px_12px_rgba(15,23,42,0.16)]'
@@ -4926,7 +4937,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                           }`}
                         >
                           {bundledOrders.flatMap((bo) =>
-                            bo.items.map((it, idx) => (
+                            (Array.isArray(bo?.items) ? bo.items : []).map((it, idx) => (
                               <div key={`${bo.id}-${idx}`} className="flex items-center justify-between text-xs">
                                 <span className={isDark ? 'text-slate-300' : 'text-slate-600'}>
                                   {it.quantity}× {it.name} ({it.unit})
@@ -5224,10 +5235,10 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
           className="fixed bottom-safe-2.5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-56px)] max-w-[306px]"
         >
           <div
-            className={`w-full rounded-full backdrop-blur-xl p-[4px] grid grid-cols-3 gap-0.5 relative border transition-colors ${
+            className={`w-full rounded-full p-[4px] grid grid-cols-3 gap-0.5 relative border transition-colors ${
               isDark
-                ? 'bg-[#171A21]/92 border-white/[0.11] shadow-[0_14px_34px_rgba(0,0,0,0.52)]'
-                : 'bg-white/92 border-slate-200/95 shadow-[0_12px_30px_rgba(15,23,42,0.14)]'
+                ? 'bg-[#171A21]/95 border-white/[0.11] shadow-[0_14px_34px_rgba(0,0,0,0.52)]'
+                : 'bg-white/95 border-slate-200/95 shadow-[0_12px_30px_rgba(15,23,42,0.14)]'
             }`}
           >
             {(

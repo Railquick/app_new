@@ -343,7 +343,7 @@ export const VendorPortalScreen: React.FC<VendorPortalScreenProps> = ({
                         )}
                       </div>
                       <div className="text-[11px] text-slate-300 space-y-0.5">
-                        {sp.items.map((it, idx) => (
+                        {(Array.isArray(sp?.items) ? sp.items : []).map((it, idx) => (
                           <div key={idx} className="flex justify-between">
                             <span>
                               {it.quantity}× {it.name}
