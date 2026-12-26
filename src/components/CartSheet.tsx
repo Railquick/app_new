@@ -59,6 +59,7 @@ interface CartSheetProps {
   onOrderSuccess: (order: OrderRecord) => void;
   onOrderUpdated?: (order: OrderRecord) => void;
   onStoreClosedDuringCheckout: () => void;
+  onRefreshStoreStatus?: () => Promise<boolean | null>;
   onBackToHome?: () => void;
   onOpenContact?: () => void;
   onOpenVendorPortal?: () => void;
@@ -85,6 +86,7 @@ export const CartSheet: React.FC<CartSheetProps> = ({
   onOrderSuccess,
   onOrderUpdated,
   onStoreClosedDuringCheckout,
+  onRefreshStoreStatus,
   onBackToHome,
   onOpenContact,
   onOpenVendorPortal,
@@ -258,12 +260,13 @@ export const CartSheet: React.FC<CartSheetProps> = ({
 
   const isPnrVerified = journey.sourceType === 'pnr' && Boolean(journey.pnr);
   const isAnvtServiceable = Boolean(journey.serviceability?.isArrivingAtAnvt);
+  const showCheckoutHighDemand = isPnrVerified && isAnvtServiceable && !storeSettings.is_open;
   const phoneCheck = validateIndianMobile(mobileInput);
   const normalizedPhoneDigits = phoneCheck.digits;
   const hasValidMobile = phoneCheck.ok;
   const allowUserOrdering = user.allowOrdering !== false;
   const isOrderingBlocked =
-    !storeSettings.is_open ||
+    showCheckoutHighDemand ||
     !allowUserOrdering ||
     Boolean(anvtCutoff?.isOrderingClosed) ||
     (isPnrVerified && !isAnvtServiceable);
@@ -294,18 +297,13 @@ export const CartSheet: React.FC<CartSheetProps> = ({
   };
 
   const handlePlaceOrder = async () => {
-    if (!storeSettings.is_open) {
-      setErrorMsg('Currently unavailable for checkout — your cart items are saved.');
-      return;
-    }
     if (!allowUserOrdering) {
       setErrorMsg('Checkout is currently paused for your account. Contact RailQuick support.');
       return;
     }
     if (anvtCutoff?.isOrderingClosed) {
       setErrorMsg(
-        anvtCutoff.cutoffReason ||
-          'Ordering portal locked — Orders close 20 mins before ANVT arrival.'
+        'Ordering portal locked — Orders close 20 mins before station arrival.'
       );
       return;
     }
@@ -317,14 +315,21 @@ export const CartSheet: React.FC<CartSheetProps> = ({
       }
     }
     if (!isPnrVerified) {
+      // Refresh status silently before opening PNR sheet so store-closed reflects immediately once verified
+      await onRefreshStoreStatus?.();
       setErrorMsg(null);
       onRequestPnrVerify?.();
       return;
     }
     if (!isAnvtServiceable) {
       setErrorMsg(
-        'Sorry, we are currently operating at Anand Vihar Terminal (ANVT) Railway Station.'
+        'We are expanding to more stations soon. Check back for delivery along this route.'
       );
+      return;
+    }
+    const freshStoreOpen = await onRefreshStoreStatus?.();
+    if (freshStoreOpen === false || !storeSettings.is_open) {
+      setErrorMsg('We are currently unavailable due to high demand.');
       return;
     }
     if (!coach.trim() || !seat.trim()) {
@@ -376,7 +381,10 @@ export const CartSheet: React.FC<CartSheetProps> = ({
       });
       const json = await res.json();
       if (json.storeClosed) {
+        await onRefreshStoreStatus?.();
         onStoreClosedDuringCheckout();
+        setErrorMsg('We are currently unavailable due to high demand.');
+        setPlacing(false);
         return;
       }
       if (!res.ok || !json.success) {
@@ -385,7 +393,7 @@ export const CartSheet: React.FC<CartSheetProps> = ({
           res.status === 401
             ? 'Session expired — please sign in again to place your order.'
             : /20 min|cutoff|closed|anvt/i.test(rawErr)
-            ? 'Ordering portal is closed within 20 mins of ANVT arrival.'
+            ? 'Ordering portal is closed within 20 mins of station arrival.'
             : 'Unable to process checkout right now. Please try again.';
         setErrorMsg(safeErr);
         setPlacing(false);
@@ -418,7 +426,9 @@ export const CartSheet: React.FC<CartSheetProps> = ({
         <p className="text-[13px] font-extrabold truncate">{product.name}</p>
         <p className="text-[11px] text-slate-400 font-medium">{product.unit}</p>
         <span className="inline-block mt-1 text-[10px] font-bold bg-emerald-500/10 text-[#0C831F] px-2 py-0.5 rounded-md">
-          {product.delivery_eta}
+          {String(product.delivery_eta || 'Direct seat delivery').replace(/\bAt ANVT halt\b|\bANVT\b/gi, (m) =>
+            /at anvt halt/i.test(m) ? 'Direct seat delivery' : 'station'
+          )}
         </span>
       </div>
       <div className="flex flex-col items-end gap-1 shrink-0">
@@ -523,7 +533,7 @@ export const CartSheet: React.FC<CartSheetProps> = ({
                     isDark ? 'text-slate-300' : 'text-slate-600'
                   }`}
                 >
-                  Queued at Anand Vihar Terminal (ANVT) for Coach{' '}
+                  Queued for dispatch to Coach{' '}
                   <strong className="text-[#0C831F]">
                     {placedOrder.coach}, Seat {placedOrder.seat_number}
                   </strong>
@@ -592,7 +602,7 @@ export const CartSheet: React.FC<CartSheetProps> = ({
                           </div>
                           <div>
                             <p className="text-[15px] font-black leading-tight">
-                              {isPnrVerified && isAnvtServiceable ? 'Delivery at ANVT halt' : 'Delivery to your seat'}
+                              {isPnrVerified && isAnvtServiceable ? 'Delivery to your berth' : 'Delivery to your seat'}
                             </p>
                             <p className="text-xs text-slate-400 font-semibold">
                               {totalCount} {totalCount === 1 ? 'item' : 'items'} • {journey.trainName}
@@ -614,7 +624,7 @@ export const CartSheet: React.FC<CartSheetProps> = ({
                           >
                             <TrainFront className="w-3.5 h-3.5 shrink-0 text-sky-500" />
                             <span>
-                              Delivered together with your active train order{activeTrainOrdersCount > 1 ? 's' : ''} at ANVT halt
+                              Delivered together with your active train order{activeTrainOrdersCount > 1 ? 's' : ''}
                             </span>
                           </div>
                         )}
@@ -649,6 +659,137 @@ export const CartSheet: React.FC<CartSheetProps> = ({
                           className="mt-4 inline-flex items-center justify-center px-5 h-[40px] rounded-xl bg-[#0C831F] hover:bg-[#0A6E1A] text-white text-xs font-black shadow-xs cursor-pointer active:scale-95 transition-transform"
                         >
                           Browse Store
+                        </button>
+                      </div>
+                    )}
+
+                    {/* High Demand Unavailable Banner (Shown once serviceable PNR is confirmed and store closes) */}
+                    {showCheckoutHighDemand && (
+                      <div
+                        className={`rounded-[22px] border p-4 space-y-2 shadow-2xs ${
+                          isDark
+                            ? 'bg-gradient-to-br from-amber-500/15 via-amber-500/10 to-[#161B24] border-amber-400/35 text-amber-100'
+                            : 'bg-gradient-to-br from-[#FFF9E6] via-[#FFF4CC] to-white border-[#F2C94C] text-[#4A3803]'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3">
+                          <div
+                            className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 ${
+                              isDark ? 'bg-amber-400/20 text-amber-300' : 'bg-[#F59E0B]/15 text-[#B45309]'
+                            }`}
+                          >
+                            <Store className="w-4.5 h-4.5" />
+                          </div>
+                          <div className="min-w-0">
+                            <span className="inline-flex items-center gap-1 text-[9.5px] font-black uppercase tracking-widest opacity-80">
+                              Service Notice
+                            </span>
+                            <h3 className="text-[14.5px] font-black leading-snug mt-0.5">
+                              We are currently unavailable due to high demand
+                            </h3>
+                            <p className="text-[11.5px] font-semibold opacity-80 mt-1 leading-relaxed">
+                              Your selected items stay saved safely in your cart — checkout will unlock automatically as soon as delivery slots reopen.
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Polished Unserviceable Route Card (Shown when entered PNR runs outside active station coverage) */}
+                    {isPnrVerified && !isAnvtServiceable && (
+                      <div
+                        className={`rounded-[24px] border p-4 space-y-3.5 shadow-2xs ${
+                          isDark
+                            ? 'bg-gradient-to-b from-[#1A202C] to-[#131720] border-amber-400/25'
+                            : 'bg-gradient-to-b from-[#FFFDF7] to-white border-amber-200/90'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="flex items-start gap-3">
+                            <div
+                              className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                                isDark ? 'bg-amber-500/20 text-amber-300' : 'bg-amber-100 text-amber-700'
+                              }`}
+                            >
+                              <TrainFront className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase tracking-wider ${
+                                  isDark
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : 'bg-amber-100/90 text-amber-800'
+                                }`}
+                              >
+                                Route Expansion in Progress
+                              </span>
+                              <h3 className="text-[15px] font-black leading-snug mt-1">
+                                We&apos;re not live on #{journey.trainNumber} yet
+                              </h3>
+                              <p className="text-[11.5px] font-medium text-slate-400 mt-0.5 leading-relaxed">
+                                {journey.trainName} is outside our active berth-delivery corridor right now.
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div
+                          className={`rounded-2xl border p-3 space-y-2 ${
+                            isDark ? 'bg-black/25 border-white/10' : 'bg-emerald-50/70 border-emerald-200/80'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-black uppercase tracking-wider text-[#0C831F] flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-full bg-[#0C831F] animate-pulse" />
+                              Currently Serving Live
+                            </span>
+                            <span className="text-[10.5px] font-black text-[#0C831F]">
+                              Coach Drop • 20 Mins Halt Ready
+                            </span>
+                          </div>
+                          <p className="text-[12px] font-extrabold leading-snug">
+                            Active Hub: Delhi • Anand Vihar Terminal Corridor
+                          </p>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <p className="text-[10.5px] font-black uppercase tracking-wider text-slate-400">
+                            Coming Soon to Major Railway Hubs
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              'New Delhi (NDLS)',
+                              'Kanpur (CNB)',
+                              'Lucknow (LKO)',
+                              'Prayagraj (PRYJ)',
+                              'Varanasi (BSB)',
+                              'Patna (PNBE)',
+                              '+25 Stations Soon',
+                            ].map((hub) => (
+                              <span
+                                key={hub}
+                                className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold border ${
+                                  isDark
+                                    ? 'bg-white/[0.06] border-white/10 text-slate-200'
+                                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {hub}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onRequestPnrVerify?.()}
+                          className={`w-full h-10 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform ${
+                            isDark
+                              ? 'bg-white/10 border-white/15 text-white hover:bg-white/15'
+                              : 'bg-slate-900 border-slate-900 text-white hover:bg-slate-800'
+                          }`}
+                        >
+                          <span>Check Another PNR</span>
                         </button>
                       </div>
                     )}
@@ -940,7 +1081,7 @@ export const CartSheet: React.FC<CartSheetProps> = ({
                         </p>
                       </div>
                       <p className="text-[11px] text-slate-400 leading-snug font-medium">
-                        No cancellation once packed or within 20 mins of ANVT arrival. Instant refund if train skips halt.
+                        No cancellation once packed or within 20 mins of station arrival. Instant refund if train skips halt.
                       </p>
                     </div>
 
@@ -1079,10 +1220,10 @@ export const CartSheet: React.FC<CartSheetProps> = ({
                           ) : (
                             <>
                               <p className="text-[11.5px] font-black text-amber-500 truncate">
-                                Operating at ANVT Railway Station Only
+                                Route not live yet • Coming soon
                               </p>
                               <p className="text-[10.5px] text-slate-400 truncate">
-                                #{journey.trainNumber} does not stop at ANVT
+                                #{journey.trainNumber} • Tap to try another PNR
                               </p>
                             </>
                           )
@@ -1128,11 +1269,12 @@ export const CartSheet: React.FC<CartSheetProps> = ({
                       >
                         <Lock className="w-3.5 h-3.5 shrink-0" />
                         <span>
-                          {anvtCutoff.cutoffReason ||
-                            'Ordering portal locked — Orders close 20 mins before ANVT arrival.'}
+                          {anvtCutoff.hasPassedAnvt
+                            ? 'Your train has departed the delivery station — portal locked.'
+                            : 'Ordering portal locked — Orders close 20 mins before station arrival.'}
                         </span>
                       </div>
-                    ) : !storeSettings.is_open ? (
+                    ) : showCheckoutHighDemand ? (
                       <div
                         className={`mb-2.5 rounded-xl px-3 py-2 text-[11px] font-bold border flex items-center gap-2 ${
                           isDark
@@ -1142,7 +1284,7 @@ export const CartSheet: React.FC<CartSheetProps> = ({
                       >
                         <Store className="w-3.5 h-3.5 shrink-0" />
                         <span>
-                          Currently unavailable — your items stay saved in cart, checkout unlocks when ANVT reopens.
+                          We are currently unavailable due to high demand
                         </span>
                       </div>
                     ) : !allowUserOrdering ? (
@@ -1188,9 +1330,9 @@ export const CartSheet: React.FC<CartSheetProps> = ({
                         {anvtCutoff?.isOrderingClosed ? (
                           <span className="flex items-center gap-1 text-[12px] font-black">
                             <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                            <span>{anvtCutoff.hasPassedAnvt ? 'Crossed ANVT' : 'Locked (<20m)'}</span>
+                            <span>{anvtCutoff.hasPassedAnvt ? 'Train Departed' : 'Locked (<20m)'}</span>
                           </span>
-                        ) : !storeSettings.is_open ? (
+                        ) : showCheckoutHighDemand ? (
                           <span className="flex items-center gap-1 text-[11.5px] font-black">
                             <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                             <span>Unavailable</span>
@@ -1203,7 +1345,7 @@ export const CartSheet: React.FC<CartSheetProps> = ({
                         ) : isPnrVerified && !isAnvtServiceable ? (
                           <span className="flex items-center gap-1 text-[11.5px] font-black">
                             <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                            <span>ANVT Only</span>
+                            <span>Coming Soon</span>
                           </span>
                         ) : !isPnrVerified ? (
                           <span className="text-[12.5px] font-black tracking-tight flex items-center gap-1">

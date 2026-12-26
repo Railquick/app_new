@@ -183,7 +183,7 @@ async function callRailkitGuarded<T>(fn: () => Promise<T>, timeoutMs = 8000): Pr
 const catalogCache: { ts: number; data: any } = { ts: 0, data: null };
 const CATALOG_CACHE_TTL_MS = 30_000;
 const storeStatusCache: { ts: number; data: any } = { ts: 0, data: null };
-const STORE_STATUS_CACHE_TTL_MS = 5_000;
+const STORE_STATUS_CACHE_TTL_MS = 2_000;
 const orderIdempotencyCache = new Map<string, { ts: number; order: any }>();
 const ORDER_IDEM_TTL_MS = 10 * 60_000;
 
@@ -799,9 +799,10 @@ app.get('/api/health', async (_req, res) => {
   });
 });
 
-app.get('/api/store-status', async (_req, res) => {
+app.get('/api/store-status', async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  if (storeStatusCache.data && Date.now() - storeStatusCache.ts < STORE_STATUS_CACHE_TTL_MS) {
+  const forceFresh = String(req.query.fresh || '') === '1';
+  if (!forceFresh && storeStatusCache.data && Date.now() - storeStatusCache.ts < STORE_STATUS_CACHE_TTL_MS) {
     res.setHeader('X-Cache', 'HIT');
     return res.json(storeStatusCache.data);
   }

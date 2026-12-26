@@ -702,6 +702,13 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
   onTrackBehavior,
 }) => {
   const storeClosed = storeSettings.is_open === false;
+  const hasVerifiedServiceablePnr = Boolean(
+    journey.sourceType === 'pnr' &&
+    journey.isPnrVerified &&
+    journey.serviceability?.isArrivingAtAnvt
+  );
+  // Show Home's unavailable yellow UI only once a serviceable PNR is entered/verified
+  const showHomeClosedUi = storeClosed && hasVerifiedServiceablePnr;
   const isCutoffLocked = Boolean(anvtCutoff?.isOrderingClosed);
   // Keep browse & Add-to-Cart enabled when store is temporarily unavailable; lock final checkout in CartSheet
   const isPortalLocked = isCutoffLocked;
@@ -1855,10 +1862,10 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
     if (activeTab !== 'home') {
       return isDark ? '#0C0F14' : '#FFFFFF';
     }
-    if (storeClosed) return '#FDE28A';
+    if (showHomeClosedUi) return '#FDE28A';
     if (useSlidingAll) return activeSlide.topHex;
     return activeCatSlide.topHex || activeCategoryTheme.topHex;
-  }, [activeTab, isDark, storeClosed, useSlidingAll, activeSlide, activeCatSlide, activeCategoryTheme]);
+  }, [activeTab, isDark, showHomeClosedUi, useSlidingAll, activeSlide, activeCatSlide, activeCategoryTheme]);
 
   useEffect(() => {
     onHeaderColorChange?.(computedTopHex);
@@ -2081,7 +2088,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
   );
 
   const pageBgStyle =
-    activeTab === 'home' && !storeClosed
+    activeTab === 'home' && !showHomeClosedUi
       ? isDark
         ? activeCategoryTheme.pageDarkBg
         : activeCategoryTheme.pageLightBg
@@ -2098,7 +2105,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
     >
       {/* ---------------- HOME TAB HEADER (Full-Bleed Scenic Video-Effect Backdrop Across Home & Categories) ---------------- */}
       {activeTab === 'home' && (() => {
-        const isClosedYellow = storeClosed;
+        const isClosedYellow = showHomeClosedUi;
         const bannerSlides = useSlidingAll ? HOME_ALL_SLIDES : activeCatSlides;
         const activeBannerIdx = useSlidingAll
           ? heroSlideIdx % HOME_ALL_SLIDES.length

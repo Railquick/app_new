@@ -47,7 +47,7 @@ import { AccountSheet } from './components/AccountSheet';
 import { ProductDetailSheet } from './components/ProductDetailSheet';
 import { MaintenanceScreen } from './components/MaintenanceScreen';
 import { VendorPortalScreen } from './components/VendorPortalScreen';
-import { apiFetch } from './lib/api';
+import { apiFetch, resolveApiUrl } from './lib/api';
 import { FALLBACK_CATEGORIES, FALLBACK_PRODUCTS } from '../server/catalogFallback';
 
 const DEFAULT_STORE: StoreSettings = {
@@ -233,16 +233,17 @@ export function App() {
     return true;
   };
 
-  const fetchStoreStatus = useCallback(async () => {
+  const fetchStoreStatus = useCallback(async (forceFresh = false): Promise<boolean | null> => {
     if (
       import.meta.env.DEV &&
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('closed') === '1'
     ) {
-      return;
+      return false;
     }
     try {
-      const res = await fetch('/api/store-status');
+      const url = forceFresh ? '/api/store-status?fresh=1' : '/api/store-status';
+      const res = await fetch(resolveApiUrl(url));
       const json = await res.json();
       if (json.store && isNewPayload('store', json.store)) {
         setStoreSettings(json.store);
@@ -250,12 +251,15 @@ export function App() {
       if (json.config && isNewPayload('config', json.config)) {
         setPublicConfig(json.config);
       }
-    } catch {}
+      return typeof json.store?.is_open === 'boolean' ? json.store.is_open : null;
+    } catch {
+      return null;
+    }
   }, []);
 
   const fetchCatalog = useCallback(async () => {
     try {
-      const res = await fetch('/api/catalog');
+      const res = await fetch(resolveApiUrl('/api/catalog'));
       const json = await res.json();
       if (Array.isArray(json.categories) && isNewPayload('categories', json.categories)) {
         setCategories(json.categories);
@@ -981,10 +985,28 @@ export function App() {
     });
   }, [screen, user?.id, journey, userLocation]);
 
+  // Fast live store-status sync while Checkout is open so store closure reflects immediately
+  useEffect(() => {
+    if (!cartOpen) return;
+    fetchStoreStatus(true);
+    const id = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchStoreStatus(true);
+    }, 3000);
+    return () => clearInterval(id);
+  }, [cartOpen, fetchStoreStatus]);
+
   // Keep native Android status/navigation bars matched to active theme, hero slide & screen all the way to the top edge
   useEffect(() => {
     const isStoreDark = screen === 'store_home' && appTheme === 'dark';
-    const isClosedStore = screen === 'store_closed' || (screen === 'store_home' && storeSettings.is_open === false);
+    const hasVerifiedServiceablePnr = Boolean(
+      journey?.sourceType === 'pnr' &&
+      journey?.isPnrVerified &&
+      journey?.serviceability?.isArrivingAtAnvt
+    );
+    const isClosedStore =
+      screen === 'store_closed' ||
+      (screen === 'store_home' && storeSettings.is_open === false && hasVerifiedServiceablePnr);
     const topHex =
       screen === 'store_home' && activeTopColor
         ? activeTopColor
@@ -1005,7 +1027,7 @@ export function App() {
       darkStatusIcons: topLightIcons,
       darkNavIcons: !(isStoreDark || screen === 'store_closed'),
     });
-  }, [screen, appTheme, accountOpen, cartOpen, storeSettings.is_open, activeTopColor]);
+  }, [screen, appTheme, accountOpen, cartOpen, storeSettings.is_open, activeTopColor, journey]);
 
   // Global Hardware Back Button & Gesture Navigation Stack (keeps user inside saved Store/ComingSoon instead of bouncing to 2nd screen!)
   useBackHandler(
@@ -1646,8 +1668,9 @@ export function App() {
             }}
             onOrderUpdated={handleOrderUpdated}
             onStoreClosedDuringCheckout={() => {
-              fetchStoreStatus();
+              fetchStoreStatus(true);
             }}
+            onRefreshStoreStatus={() => fetchStoreStatus(true)}
           />
         )}
 
@@ -1656,6 +1679,7 @@ export function App() {
             open={pnrModalOpen}
             theme={appTheme}
             user={user}
+            storeOpen={storeSettings.is_open}
             currentJourney={journey}
             onClose={() => setPnrModalOpen(false)}
             onTrackEvent={(eventType, label, meta) =>
@@ -1672,7 +1696,7 @@ export function App() {
               lastJourneyResolvedAtRef.current = Date.now();
               setJourney(verifiedJ);
               persistJourney(user.id, verifiedJ);
-              fetchStoreStatus();
+              fetchStoreStatus(true);
               apiFetch('/api/profile', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },

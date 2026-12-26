@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ArrowRight, BellRing, CheckCircle2, Loader2, MapPin, ShieldAlert, Ticket, TrainFront, X } from 'lucide-react';
+import { ArrowRight, BellRing, CheckCircle2, Loader2, MapPin, Sparkles, Store, Ticket, TrainFront, X } from 'lucide-react';
 import type { AppTheme, JourneyContext, UserProfile } from '../types';
 import { apiFetch } from '../lib/api';
 import { useBackHandler } from '../lib/backHandler';
@@ -9,6 +9,7 @@ interface PnrQuickSheetProps {
   open: boolean;
   theme: AppTheme;
   user: UserProfile;
+  storeOpen?: boolean;
   currentJourney?: JourneyContext | null;
   title?: string;
   subtitle?: string;
@@ -22,6 +23,7 @@ export const PnrQuickSheet: React.FC<PnrQuickSheetProps> = ({
   open,
   theme,
   user,
+  storeOpen = true,
   currentJourney,
   title = 'Verify PNR for Seat Delivery',
   subtitle = 'Enter your 10-digit PNR number to lock in your Coach, Seat & berth delivery.',
@@ -263,11 +265,31 @@ export const PnrQuickSheet: React.FC<PnrQuickSheetProps> = ({
                         isDark ? 'text-emerald-200/85' : 'text-emerald-900/80'
                       }`}
                     >
-                      <span>ANVT Stop: {verifiedPreview.serviceability.anvtStopDetails.arrival}</span>
+                      <span>Halt Arrival: {verifiedPreview.serviceability.anvtStopDetails.arrival}</span>
                       <span>{verifiedPreview.formattedDate}</span>
                     </p>
                   )}
                 </div>
+
+                {storeOpen === false && (
+                  <div
+                    className={`rounded-2xl border p-3.5 flex items-start gap-2.5 ${
+                      isDark
+                        ? 'bg-amber-500/15 border-amber-400/35 text-amber-100'
+                        : 'bg-[#FFF8DF] border-[#E7C64C] text-[#5B4505]'
+                    }`}
+                  >
+                    <Store className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+                    <div>
+                      <p className="text-[12.5px] font-black leading-snug">
+                        We are currently unavailable due to high demand
+                      </p>
+                      <p className="text-[11px] font-semibold opacity-80 mt-0.5">
+                        Your PNR &amp; cart items stay saved — checkout unlocks as soon as slots reopen.
+                      </p>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center gap-2.5">
                   {onViewLiveStatus && (
@@ -356,25 +378,40 @@ export const PnrQuickSheet: React.FC<PnrQuickSheetProps> = ({
             ) : (
               <div className="mt-5 space-y-4">
                 <div
-                  className={`rounded-2xl border p-4 space-y-2.5 ${
-                    isDark ? 'bg-amber-500/10 border-amber-500/30' : 'bg-amber-50 border-amber-200'
+                  className={`rounded-[22px] border p-4 space-y-3 ${
+                    isDark
+                      ? 'bg-gradient-to-b from-[#1B212E] to-[#131720] border-amber-400/30'
+                      : 'bg-gradient-to-b from-[#FFFDF7] to-amber-50/45 border-amber-200'
                   }`}
                 >
                   <div className="flex items-start gap-2.5">
-                    <ShieldAlert className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+                    <div
+                      className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 ${
+                        isDark ? 'bg-amber-500/20 text-amber-300' : 'bg-amber-100 text-amber-700'
+                      }`}
+                    >
+                      <Sparkles className="w-4.5 h-4.5" />
+                    </div>
                     <div>
-                      <p className="text-[14px] font-black leading-snug">
-                        Sorry, we are currently operating at Anand Vihar Terminal (ANVT) Railway Station
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase tracking-wider ${
+                          isDark ? 'bg-amber-500/20 text-amber-300' : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        Expanding Soon
+                      </span>
+                      <p className="text-[14.5px] font-black leading-snug mt-1">
+                        We&apos;re coming to this route soon
                       </p>
-                      <p className={`text-[11.5px] font-medium mt-1 leading-relaxed ${isDark ? 'text-amber-200/85' : 'text-amber-900/80'}`}>
-                        Your PNR routes via #{nonAnvtResult.trainNumber} ({nonAnvtResult.trainName}), which does not stop at ANVT for berth pickup yet.
+                      <p className={`text-[11.5px] font-medium mt-1 leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                        Currently serving trains via our <strong>Delhi Terminal Hub (ANVT)</strong>. #{nonAnvtResult.trainNumber} ({nonAnvtResult.trainName}) is outside live berth delivery today.
                       </p>
                     </div>
                   </div>
 
                   <div
-                    className={`rounded-xl px-3 py-2 text-[11px] font-bold flex items-center justify-between ${
-                      isDark ? 'bg-black/25 text-slate-200' : 'bg-white/90 text-slate-700'
+                    className={`rounded-xl px-3 py-2 text-[11px] font-bold flex items-center justify-between border ${
+                      isDark ? 'bg-black/25 border-white/10 text-slate-200' : 'bg-white border-slate-200/80 text-slate-700'
                     }`}
                   >
                     <span className="inline-flex items-center gap-1.5">
@@ -385,6 +422,19 @@ export const PnrQuickSheet: React.FC<PnrQuickSheetProps> = ({
                       <MapPin className="w-3 h-3" />
                       <span>{nonAnvtResult.originCode} → {nonAnvtResult.destinationCode}</span>
                     </span>
+                  </div>
+
+                  <div
+                    className={`rounded-xl border px-3 py-2.5 space-y-1.5 ${
+                      isDark ? 'bg-emerald-500/10 border-emerald-500/25' : 'bg-emerald-50/70 border-emerald-200/80'
+                    }`}
+                  >
+                    <p className="text-[10px] font-black uppercase tracking-wider text-[#0C831F]">
+                      Live Now • Delhi Terminal (ANVT)
+                    </p>
+                    <p className="text-[10.5px] font-semibold text-slate-400 leading-snug">
+                      Coming soon to: New Delhi (NDLS) • Kanpur • Lucknow • Prayagraj • Varanasi • Patna • Mumbai • Howrah
+                    </p>
                   </div>
                 </div>
 
