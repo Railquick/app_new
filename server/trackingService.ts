@@ -132,10 +132,38 @@ export async function upsertUserProfileRow(
     last_coach?: string | null;
     last_seat?: string | null;
   }
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; duplicatePhone?: boolean }> {
   const preferredName = payload.preferred_name?.trim().slice(0, 40);
   const fullName = (payload.full_name || preferredName)?.trim().slice(0, 40);
   const phone = payload.phone?.trim().slice(0, 20);
+  if (supabaseAdmin && phone && !authUser.isPreview && isValidUuid(authUser.id)) {
+    try {
+      const digitsRaw = phone.replace(/\D/g, '');
+      const cleanDigits =
+        digitsRaw.length === 12 && digitsRaw.startsWith('91')
+          ? digitsRaw.slice(2)
+          : digitsRaw.slice(-10);
+      if (cleanDigits.length === 10) {
+        const { data: dupRows } = await supabaseAdmin
+          .from('profiles')
+          .select('id, phone')
+          .neq('id', authUser.id)
+          .ilike('phone', `%${cleanDigits}`)
+          .limit(5);
+        const match = (dupRows || []).find((r: any) => {
+          const d = String(r.phone || '').replace(/\D/g, '');
+          return d.slice(-10) === cleanDigits;
+        });
+        if (match) {
+          return {
+            ok: false,
+            duplicatePhone: true,
+            error: 'This mobile number is already linked to another RailQuick account. Please use a different mobile number.',
+          };
+        }
+      }
+    } catch {}
+  }
   if (fullName || phone) {
     const prev = userContactCache.get(authUser.id);
     userContactCache.set(authUser.id, {
@@ -178,7 +206,16 @@ export async function upsertUserProfileRow(
       if (phone) legacyRow.phone = phone;
       result = await supabaseAdmin.from('profiles').upsert(legacyRow, { onConflict: 'id' });
     }
-    if (result.error) return { ok: false, error: result.error.message };
+    if (result.error) {
+      const dup = /duplicate_phone|23505|unique|already linked/i.test(result.error.message || '');
+      return {
+        ok: false,
+        duplicatePhone: dup,
+        error: dup
+          ? 'This mobile number is already linked to another RailQuick account. Please use a different mobile number.'
+          : result.error.message,
+      };
+    }
     return { ok: true };
   } catch (e: any) {
     return { ok: false, error: e?.message || 'Unable to update profile' };

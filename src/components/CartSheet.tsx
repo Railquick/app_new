@@ -34,7 +34,7 @@ import type {
 import { BlinkitOrderTracker } from './BlinkitOrderTracker';
 import { useBackHandler } from '../lib/backHandler';
 import { shareContentNative } from '../lib/supabase';
-import { apiFetch } from '../lib/api';
+import { createOrderClient } from '../lib/ordersClient';
 import { extractIndianMobileDigits, validateIndianMobile } from '../lib/validation';
 import type { AnvtCutoffState } from '../lib/anvtTimer';
 import { computeOrderPricing } from '../lib/orderCategorizer';
@@ -346,62 +346,46 @@ export const CartSheet: React.FC<CartSheetProps> = ({
       .join('_')}`;
 
     try {
-      const res = await apiFetch('/api/orders', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-idempotency-key': idempotencyKey,
-        },
-        body: JSON.stringify({
+      const res = await createOrderClient({
+        user,
+        payload: {
           idempotency_key: idempotencyKey,
-          user_id: user.id,
-          user_email: user.email,
-          user_name: user.preferredName || user.fullName,
-          user_phone: `+91 ${normalizedPhoneDigits}`,
-          delivery_location: userLocation || user.lastLocation || null,
-          pnr_number: journey.pnr || null,
-          journey_date: journey.formattedDate || null,
+          pnr_number: journey.pnr || undefined,
+          journey_date: journey.formattedDate || undefined,
           train_number: journey.trainNumber,
           train_name: journey.trainName,
           coach: coach.trim().toUpperCase(),
           seat_number: seat.trim(),
-          anvt_minutes_remaining: anvtCutoff?.minutesRemaining ?? null,
+          user_phone: `+91 ${normalizedPhoneDigits}`,
+          delivery_location: userLocation || user.lastLocation || null,
+          anvt_minutes_remaining: anvtCutoff?.minutesRemaining ?? undefined,
           items: items.map((i) => ({
             id: i.product.id,
-            name: i.product.name,
-            unit: i.product.unit,
-            price: i.product.price,
             quantity: i.quantity,
-            image_url: i.product.image_url,
-            category_id: i.product.category_id,
-            note: i.note,
           })),
           payment_method: paymentMethod,
-        }),
+        },
       });
-      const json = await res.json();
-      if (json.storeClosed) {
+      if (res.storeClosed) {
         await onRefreshStoreStatus?.();
         onStoreClosedDuringCheckout();
         setErrorMsg('We are currently unavailable due to high demand.');
         setPlacing(false);
         return;
       }
-      if (!res.ok || !json.success) {
-        const rawErr = String(json?.error || '');
+      if (!res.success || !res.order) {
+        const rawErr = String(res.error || '');
         const safeErr =
-          res.status === 401
-            ? 'Session expired — please sign in again to place your order.'
-            : /20 min|cutoff|closed|anvt/i.test(rawErr)
+          /20 min|cutoff|closed|anvt/i.test(rawErr)
             ? 'Ordering portal is closed within 20 mins of station arrival.'
-            : 'Unable to process checkout right now. Please try again.';
+            : rawErr || 'Unable to process checkout right now. Please try again.';
         setErrorMsg(safeErr);
         setPlacing(false);
         return;
       }
-      setPlacedOrder(json.order);
+      setPlacedOrder(res.order);
       setShowLiveTracker(false);
-      onOrderSuccess(json.order);
+      onOrderSuccess(res.order);
     } catch {
       setErrorMsg('Connection interrupted — please tap Place Order again.');
     } finally {
@@ -425,11 +409,6 @@ export const CartSheet: React.FC<CartSheetProps> = ({
       <div className="flex-1 min-w-0">
         <p className="text-[13px] font-extrabold truncate">{product.name}</p>
         <p className="text-[11px] text-slate-400 font-medium">{product.unit}</p>
-        <span className="inline-block mt-1 text-[10px] font-bold bg-emerald-500/10 text-[#0C831F] px-2 py-0.5 rounded-md">
-          {String(product.delivery_eta || 'Direct seat delivery').replace(/\bAt ANVT halt\b|\bANVT\b/gi, (m) =>
-            /at anvt halt/i.test(m) ? 'Direct seat delivery' : 'station'
-          )}
-        </span>
       </div>
       <div className="flex flex-col items-end gap-1 shrink-0">
         <div className="rq-pop flex items-center bg-[#0C831F] border-b-[3px] border-[#064E11] text-white rounded-xl overflow-hidden shadow-xs">

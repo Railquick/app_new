@@ -67,6 +67,122 @@ create policy "Users can update own profile"
   on public.profiles for update
   using (auth.uid() = id);
 
+create or replace function public.normalize_indian_phone_digits(raw_phone text)
+returns text
+language plpgsql
+immutable
+as $$
+declare
+  d text;
+begin
+  d := regexp_replace(coalesce(raw_phone, ''), '\D', '', 'g');
+  if length(d) = 12 and left(d, 2) = '91' then
+    d := substr(d, 3);
+  elsif length(d) = 11 and left(d, 1) = '0' then
+    d := substr(d, 2);
+  end if;
+  if length(d) > 10 then
+    d := right(d, 10);
+  end if;
+  if d ~ '^[6-9][0-9]{9}$' then
+    return d;
+  end if;
+  return null;
+end;
+$$;
+
+create or replace function public.check_phone_available(p_phone text, p_user_id uuid default auth.uid())
+returns jsonb
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  clean_digits text;
+  owner_id uuid;
+begin
+  clean_digits := public.normalize_indian_phone_digits(p_phone);
+  if clean_digits is null then
+    return jsonb_build_object(
+      'available', false,
+      'reason', 'Please enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.'
+    );
+  end if;
+  select id into owner_id
+  from public.profiles
+  where id <> coalesce(p_user_id, auth.uid())
+    and public.normalize_indian_phone_digits(phone) = clean_digits
+  limit 1;
+
+  if owner_id is not null then
+    return jsonb_build_object(
+      'available', false,
+      'reason', 'This mobile number is already linked to another RailQuick account. Please use a different mobile number.'
+    );
+  end if;
+  return jsonb_build_object('available', true, 'digits', clean_digits);
+end;
+$$;
+
+revoke all on function public.check_phone_available(text, uuid) from public;
+grant execute on function public.check_phone_available(text, uuid) to authenticated;
+
+create or replace function public.enforce_unique_profile_phone()
+returns trigger
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  clean_digits text;
+  other_id uuid;
+begin
+  if new.phone is null or btrim(new.phone) = '' then
+    return new;
+  end if;
+  if tg_op = 'UPDATE' and old.phone is not distinct from new.phone and old.onboarding_completed is not distinct from new.onboarding_completed then
+    return new;
+  end if;
+  clean_digits := public.normalize_indian_phone_digits(new.phone);
+  if clean_digits is null then
+    return new;
+  end if;
+  select id into other_id
+  from public.profiles
+  where id <> new.id
+    and public.normalize_indian_phone_digits(phone) = clean_digits
+  limit 1;
+  if other_id is not null then
+    raise exception 'duplicate_phone: This mobile number is already linked to another RailQuick account.' using errcode = '23505';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_enforce_unique_profile_phone on public.profiles;
+create trigger trg_enforce_unique_profile_phone
+  before insert or update on public.profiles
+  for each row execute procedure public.enforce_unique_profile_phone();
+
+-- One-time safe cleanup: clear stale un-onboarded duplicate copies when a verified account owns that number
+update public.profiles p
+set phone = null, updated_at = now()
+where p.onboarding_completed = false
+  and public.normalize_indian_phone_digits(p.phone) is not null
+  and exists (
+    select 1 from public.profiles owner
+    where owner.id <> p.id
+      and owner.onboarding_completed = true
+      and public.normalize_indian_phone_digits(owner.phone) = public.normalize_indian_phone_digits(p.phone)
+  );
+
+do $$
+begin
+  create unique index if not exists idx_profiles_unique_phone_digits
+    on public.profiles ((public.normalize_indian_phone_digits(phone)))
+    where public.normalize_indian_phone_digits(phone) is not null;
+exception when others then
+  null;
+end $$;
+
 -- Preserve preferred_name & phone when Google OAuth logs in or refreshes token
 create or replace function public.handle_new_user()
 returns trigger
@@ -112,6 +228,25 @@ create policy "Public config readable"
   using (key <> 'railkit_api_key');
 
 drop function if exists public.get_railkit_key();
+
+create or replace function public.get_railkit_config()
+returns text
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  v text;
+begin
+  if auth.uid() is null then
+    return null;
+  end if;
+  select value into v from public.app_config where key = 'railkit_api_key' limit 1;
+  return v;
+end;
+$$;
+
+revoke all on function public.get_railkit_config() from public;
+grant execute on function public.get_railkit_config() to authenticated;
 
 insert into public.app_config (key, value, description) values
   ('railkit_api_key', 'REPLACE_WITH_RAILKIT_API_KEY', 'RailKit Enterprise API Key (server-side only)'),
@@ -538,6 +673,12 @@ create policy "Anyone can view own split via order" on public.vendor_order_split
     exists (select 1 from public.orders o where o.id = order_id and o.user_id = auth.uid())
   );
 
+drop policy if exists "Users can insert own split via order" on public.vendor_order_splits;
+create policy "Users can insert own split via order" on public.vendor_order_splits
+  for insert with check (
+    exists (select 1 from public.orders o where o.id = order_id and o.user_id = auth.uid())
+  );
+
 -- 8. Coming Soon Train / Station Requests
 create table if not exists public.train_requests (
   id uuid primary key default gen_random_uuid(),
@@ -697,7 +838,35 @@ create policy "Users can manage own cart sessions"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+-- 12B. Admin In-App & Outside-App Broadcast Popups / Notifications
+create table if not exists public.app_popups (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  message text not null,
+  cta_label text,
+  cta_target text,
+  target_user_id uuid references auth.users(id) on delete cascade,
+  target_phone text,
+  send_inside boolean not null default true,
+  send_outside boolean not null default true,
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz
+);
+
+alter table public.app_popups enable row level security;
+
+drop policy if exists "Users can view active app popups" on public.app_popups;
+create policy "Users can view active app popups"
+  on public.app_popups for select
+  using (
+    is_active = true
+    and (target_user_id is null or auth.uid() = target_user_id)
+  );
+
 -- 13. Enable Supabase Realtime across all live control & analytics tables
+do $$
+begin alter publication supabase_realtime add table public.app_popups; exception when duplicate_object then null; end $$;
 do $$
 begin alter publication supabase_realtime add table public.profiles; exception when duplicate_object then null; end $$;
 do $$

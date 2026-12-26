@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowRight, Calendar, Loader2, Navigation, Search, TrainFront, X } from 'lucide-react';
 import type { AppTheme, CoachPositionItem, JourneyContext, UserProfile } from '../types';
-import { apiFetch } from '../lib/api';
+import { fetchLiveTrainClient, searchTrainsClient } from '../lib/railwayClient';
 import { useBackHandler } from '../lib/backHandler';
 import { TrainCoachDiagram } from './TrainCoachDiagram';
 
@@ -100,8 +100,7 @@ export const CheckTrainSheet: React.FC<CheckTrainSheetProps> = ({
     const timer = window.setTimeout(async () => {
       setSearchingList(true);
       try {
-        const res = await apiFetch(`/api/train/search?q=${encodeURIComponent(raw)}`);
-        const json = await res.json();
+        const json = await searchTrainsClient(raw);
         if (json.success && Array.isArray(json.trains)) {
           setSuggestions(json.trains.slice(0, 6));
         }
@@ -119,8 +118,7 @@ export const CheckTrainSheet: React.FC<CheckTrainSheetProps> = ({
       setLoadingStatus(true);
       setErrorMsg(null);
       try {
-        const sRes = await apiFetch(`/api/train/search?q=${encodeURIComponent(rawQ)}`);
-        const sJson = await sRes.json();
+        const sJson = await searchTrainsClient(rawQ);
         const hits: TrainSuggestion[] = sJson.trains || [];
         if (hits.length === 1) {
           targetNo = hits[0].trainNo;
@@ -141,12 +139,10 @@ export const CheckTrainSheet: React.FC<CheckTrainSheetProps> = ({
     setLoadingStatus(true);
     setErrorMsg(null);
     const chosenDate = dateOffset === 'auto' ? formatDateOption(0).value : formatDateOption(dateOffset).value;
-    const qp = dateOffset === 'auto' ? `date=${chosenDate}` : `date=${chosenDate}&exact=1`;
 
     try {
-      const res = await apiFetch(`/api/train/${targetNo}/live?${qp}`);
-      const json = await res.json();
-      if (!res.ok || !json.success || !json.data) {
+      const json = await fetchLiveTrainClient(targetNo, chosenDate, dateOffset !== 'auto', user);
+      if (!json.success || !json.data) {
         setErrorMsg(json?.error || `No running train data found for #${targetNo}.`);
         setLoadingStatus(false);
         return;
@@ -206,9 +202,8 @@ export const CheckTrainSheet: React.FC<CheckTrainSheetProps> = ({
     setCoachResult(null);
     const todayVal = formatDateOption(0).value;
     try {
-      const res = await apiFetch(`/api/train/${num}/live?date=${todayVal}`);
-      const json = await res.json();
-      if (!res.ok || !json.success || !json.data) {
+      const json = await fetchLiveTrainClient(num, todayVal, false, user);
+      if (!json.success || !json.data) {
         setCoachError(json?.error || `Could not load bogie details for #${num}.`);
         setCoachLoading(false);
         return;
@@ -579,25 +574,6 @@ export const CheckTrainSheet: React.FC<CheckTrainSheetProps> = ({
                 )}
               </button>
             </form>
-
-            {/* Quick popular ANVT express shortcuts */}
-            <div className="mt-4 pt-3 border-t border-slate-500/15 flex items-center gap-1.5 flex-wrap">
-              <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 mr-1">
-                Quick Track:
-              </span>
-              {['22410', '12558', '12419', '12394'].map((no) => (
-                <button
-                  key={no}
-                  type="button"
-                  onClick={() => fetchLiveStatusForTrain(no)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold border cursor-pointer ${
-                    isDark ? 'bg-white/5 border-white/10 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-700'
-                  }`}
-                >
-                  #{no}
-                </button>
-              ))}
-            </div>
               </>
             )}
           </motion.div>

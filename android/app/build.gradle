@@ -7,14 +7,32 @@ def junitVersion = rootProject.ext.junitVersion
 def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
+def railkitKeyFromEnv = ""
+try {
+    def rootEnv = file("${rootProject.projectDir}/../.env")
+    if (rootEnv.exists()) {
+        rootEnv.readLines().each { line ->
+            def trimmed = line.trim()
+            if (trimmed.startsWith("RAILKIT_API_KEY=")) {
+                railkitKeyFromEnv = trimmed.substring("RAILKIT_API_KEY=".length()).trim()
+                    .replaceAll(/^['"]|['"]$/, "")
+            }
+        }
+    }
+} catch (Exception ignored) {}
+
 android {
     namespace = "in.railquick.app"
     compileSdk = rootProject.ext.compileSdkVersion
+    buildFeatures {
+        buildConfig true
+    }
     defaultConfig {
         applicationId "in.railquick.app"
         minSdkVersion rootProject.ext.minSdkVersion
         versionCode 1
         versionName "1.0"
+        buildConfigField "String", "RAILKIT_API_KEY", "\"${railkitKeyFromEnv.replace('"', '\\"')}\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

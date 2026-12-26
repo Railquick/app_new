@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowRight, BellRing, CheckCircle2, Loader2, MapPin, Sparkles, Store, Ticket, TrainFront, X } from 'lucide-react';
 import type { AppTheme, JourneyContext, UserProfile } from '../types';
-import { apiFetch } from '../lib/api';
+import { lookupPnrClient } from '../lib/railwayClient';
+import { submitTrainRequestDirect } from '../lib/analytics';
 import { useBackHandler } from '../lib/backHandler';
 
 interface PnrQuickSheetProps {
@@ -75,11 +76,8 @@ export const PnrQuickSheet: React.FC<PnrQuickSheetProps> = ({
     setRouteRequested(false);
 
     try {
-      const res = await apiFetch(`/api/pnr/${cleaned}`, {
-        headers: { 'x-user-id': user.id },
-      });
-      const json = await res.json();
-      if (!res.ok || !json.success || !json.data) {
+      const json = await lookupPnrClient(cleaned, user);
+      if (!json.success || !json.data) {
         onTrackEvent?.('pnr_check_failed', cleaned, { reason: json?.error || 'not_found' });
         setErrorMsg(json?.error || 'Could not verify this PNR number. Please check and try again.');
         setLoading(false);
@@ -143,21 +141,14 @@ export const PnrQuickSheet: React.FC<PnrQuickSheetProps> = ({
   const handleRequestStation = async () => {
     if (!nonAnvtResult || routeRequested) return;
     setRouteRequested(true);
-    try {
-      await apiFetch('/api/train-request', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_id: user.id,
-          user_email: user.email,
-          train_number: nonAnvtResult.trainNumber,
-          train_name: nonAnvtResult.trainName,
-          station_code: nonAnvtResult.destinationCode || nonAnvtResult.boardingCode || 'OTHER',
-          station_name: nonAnvtResult.destinationName || nonAnvtResult.boardingName || 'Outside ANVT',
-          pnr_number: nonAnvtResult.pnr || null,
-        }),
-      });
-    } catch {}
+    await submitTrainRequestDirect({
+      user,
+      trainNumber: nonAnvtResult.trainNumber,
+      trainName: nonAnvtResult.trainName,
+      stationCode: nonAnvtResult.destinationCode || nonAnvtResult.boardingCode || 'OTHER',
+      stationName: nonAnvtResult.destinationName || nonAnvtResult.boardingName || 'Outside ANVT',
+      pnrNumber: nonAnvtResult.pnr || null,
+    });
   };
 
   return (

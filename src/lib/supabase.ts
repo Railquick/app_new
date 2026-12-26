@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { registerPlugin } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
-import type { UserProfile } from '../types';
+import type { UserLocationInfo, UserProfile } from '../types';
 import { validateIndianMobile } from './validation';
 
 interface RailQuickAuthPluginInterface {
@@ -32,6 +32,8 @@ interface RailQuickAuthPluginInterface {
     headers?: Record<string, string>;
     body?: string;
   }): Promise<{ status: number; body: string; contentType?: string }>;
+  getNativeRailwayConfig(): Promise<{ configured: boolean; key?: string }>;
+  showLocalNotification(options: { title: string; body: string; id?: number }): Promise<void>;
 }
 
 const RailQuickAuth = registerPlugin<RailQuickAuthPluginInterface>('RailQuickAuth');
@@ -59,6 +61,54 @@ export async function getAuthHeaders(extra: Record<string, string> = {}): Promis
 
 export function isCapacitorNative(): boolean {
   return typeof window !== 'undefined' && Boolean((window as any).Capacitor?.isNativePlatform?.());
+}
+
+export function shouldUseDirectSupabase(): boolean {
+  const apiBase = (import.meta.env.VITE_API_BASE_URL || '').trim();
+  return isCapacitorNative() && !apiBase;
+}
+
+export async function showSystemNotification(options: {
+  title: string;
+  body: string;
+  id?: number;
+}): Promise<void> {
+  if (!options.body) return;
+  if (isCapacitorNative()) {
+    try {
+      await RailQuickAuth.showLocalNotification({
+        title: options.title || 'RailQuick',
+        body: options.body,
+        id: options.id,
+      });
+      return;
+    } catch {}
+  }
+  try {
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      if (Notification.permission === 'granted') {
+        new Notification(options.title || 'RailQuick', { body: options.body });
+      }
+    }
+  } catch {}
+}
+
+export async function getNativeRailKitKey(): Promise<string> {
+  if (isCapacitorNative()) {
+    try {
+      const nativeRes = await RailQuickAuth.getNativeRailwayConfig();
+      if (nativeRes?.configured && nativeRes.key) {
+        return String(nativeRes.key).trim();
+      }
+    } catch {}
+  }
+  try {
+    const { data, error } = await supabase.rpc('get_railkit_config');
+    if (!error && typeof data === 'string' && data.trim() && !/REPLACE_WITH/i.test(data)) {
+      return data.trim();
+    }
+  } catch {}
+  return '';
 }
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
@@ -406,6 +456,15 @@ export async function fetchUserProfileDetails(userId: string): Promise<{
   vipPriority?: boolean;
   customDeliveryFee?: number | null;
   customMinOrder?: number | null;
+  isBlocked?: boolean;
+  callStatus?: string | null;
+  adminNotes?: string | null;
+  lastPnr?: string | null;
+  lastTrainNo?: string | null;
+  lastTrainName?: string | null;
+  lastCoach?: string | null;
+  lastSeat?: string | null;
+  lastLocation?: any;
 }> {
   const localPhoneKey = `rq_phone_${userId}`;
   const localNameKey = `rq_name_${userId}`;
@@ -418,6 +477,15 @@ export async function fetchUserProfileDetails(userId: string): Promise<{
   let vipPriority: boolean | undefined;
   let customDeliveryFee: number | null | undefined;
   let customMinOrder: number | null | undefined;
+  let isBlocked: boolean | undefined;
+  let callStatus: string | null | undefined;
+  let adminNotes: string | null | undefined;
+  let lastPnr: string | null | undefined;
+  let lastTrainNo: string | null | undefined;
+  let lastTrainName: string | null | undefined;
+  let lastCoach: string | null | undefined;
+  let lastSeat: string | null | undefined;
+  let lastLocation: any;
 
   try {
     const cachedP = window.localStorage.getItem(localPhoneKey);
@@ -436,20 +504,21 @@ export async function fetchUserProfileDetails(userId: string): Promise<{
     let { data, error } = await supabase
       .from('profiles')
       .select(
-        'phone, preferred_name, full_name, onboarding_completed, allow_ordering, vip_priority, custom_delivery_fee, custom_min_order'
+        'phone, preferred_name, full_name, onboarding_completed, allow_ordering, vip_priority, custom_delivery_fee, custom_min_order, is_blocked, call_status, admin_notes, last_pnr, last_train_no, last_train_name, last_coach, last_seat, last_location'
       )
       .eq('id', userId)
       .maybeSingle();
     if (error && /schema cache|column|allow_ordering|vip_priority|custom_delivery_fee/i.test(error.message || '')) {
       const legacy = await supabase
         .from('profiles')
-        .select('phone, preferred_name, full_name, onboarding_completed')
+        .select('phone, preferred_name, full_name, onboarding_completed, last_pnr, last_train_no, last_coach, last_seat, last_location')
         .eq('id', userId)
         .maybeSingle();
       data = legacy.data as any;
       error = legacy.error;
     }
     if (!error && data) {
+      if (typeof (data as any).is_blocked === 'boolean') isBlocked = (data as any).is_blocked;
       if (typeof (data as any).allow_ordering === 'boolean') {
         allowOrdering = (data as any).allow_ordering;
       }
@@ -462,10 +531,25 @@ export async function fetchUserProfileDetails(userId: string): Promise<{
       if (typeof (data as any).custom_min_order === 'number') {
         customMinOrder = (data as any).custom_min_order;
       }
+      if ((data as any).call_status) callStatus = String((data as any).call_status);
+      if ((data as any).admin_notes) adminNotes = String((data as any).admin_notes);
+      if ((data as any).last_pnr) lastPnr = String((data as any).last_pnr);
+      if ((data as any).last_train_no) lastTrainNo = String((data as any).last_train_no);
+      if ((data as any).last_train_name) lastTrainName = String((data as any).last_train_name);
+      if ((data as any).last_coach) lastCoach = String((data as any).last_coach);
+      if ((data as any).last_seat) lastSeat = String((data as any).last_seat);
+      if ((data as any).last_location && typeof (data as any).last_location === 'object') {
+        lastLocation = (data as any).last_location;
+      }
       if (data.phone && String(data.phone).trim()) {
         phone = String(data.phone).trim();
         try {
           window.localStorage.setItem(localPhoneKey, phone);
+        } catch {}
+      } else {
+        phone = null;
+        try {
+          window.localStorage.removeItem(localPhoneKey);
         } catch {}
       }
       const chosenName = (data as any).preferred_name || data.full_name;
@@ -475,11 +559,19 @@ export async function fetchUserProfileDetails(userId: string): Promise<{
           window.localStorage.setItem(localNameKey, preferredName);
         } catch {}
       }
-      if ((data as any).onboarding_completed || (phone && phone.replace(/\D/g, '').length >= 10 && preferredName)) {
+      const hasValidDigits = Boolean(phone && phone.replace(/\D/g, '').length >= 10);
+      if ((data as any).onboarding_completed && hasValidDigits) {
         onboardingCompleted = true;
         try {
           window.localStorage.setItem(localOnboardKey, '1');
         } catch {}
+      } else if (!hasValidDigits) {
+        onboardingCompleted = false;
+        try {
+          window.localStorage.removeItem(localOnboardKey);
+        } catch {}
+      } else if (hasValidDigits && preferredName) {
+        onboardingCompleted = true;
       }
     }
   } catch {}
@@ -492,7 +584,102 @@ export async function fetchUserProfileDetails(userId: string): Promise<{
     vipPriority,
     customDeliveryFee,
     customMinOrder,
+    isBlocked,
+    callStatus,
+    adminNotes,
+    lastPnr,
+    lastTrainNo,
+    lastTrainName,
+    lastCoach,
+    lastSeat,
+    lastLocation,
   };
+}
+
+export async function checkPhoneAvailability(
+  phoneInput: string,
+  userId?: string
+): Promise<{ available: boolean; reason?: string }> {
+  const phoneCheck = validateIndianMobile(phoneInput);
+  if (!phoneCheck.ok) {
+    return {
+      available: false,
+      reason: phoneCheck.error || 'Please enter a valid 10-digit Indian mobile number.',
+    };
+  }
+  if (!isValidUuid(userId)) {
+    return { available: true };
+  }
+  try {
+    const { data, error } = await supabase.rpc('check_phone_available', {
+      p_phone: phoneCheck.digits,
+      p_user_id: userId,
+    });
+    if (!error && data && typeof data === 'object' && typeof (data as any).available === 'boolean') {
+      return {
+        available: Boolean((data as any).available),
+        reason: (data as any).reason ? String((data as any).reason) : undefined,
+      };
+    }
+  } catch {}
+  return { available: true };
+}
+
+export async function updateUserProfileFields(
+  userId: string,
+  email: string,
+  fields: {
+    preferred_name?: string;
+    full_name?: string;
+    phone?: string;
+    onboarding_completed?: boolean;
+    last_location?: UserLocationInfo | Record<string, unknown>;
+    last_pnr?: string | null;
+    last_train_no?: string | null;
+    last_train_name?: string | null;
+    last_coach?: string | null;
+    last_seat?: string | null;
+  }
+): Promise<{ ok: boolean; duplicatePhone?: boolean; error?: string }> {
+  if (!isValidUuid(userId)) return { ok: true };
+  const nowIso = new Date().toISOString();
+  const payload: Record<string, any> = {
+    id: userId,
+    email: email || undefined,
+    updated_at: nowIso,
+    last_seen_at: nowIso,
+    ...fields,
+  };
+  try {
+    let { error } = await supabase.from('profiles').upsert(payload, { onConflict: 'id' });
+    if (error && /schema cache|column/i.test(error.message || '')) {
+      const {
+        last_pnr: _lp,
+        last_train_no: _ltn,
+        last_train_name: _ltm,
+        last_coach: _lc,
+        last_seat: _ls,
+        last_location: _ll,
+        last_seen_at: _lsa,
+        ...core
+      } = payload;
+      const retry = await supabase.from('profiles').upsert(core, { onConflict: 'id' });
+      error = retry.error;
+    }
+    if (error) {
+      const dup = /duplicate_phone|23505|unique|already linked/i.test(error.message || '');
+      return {
+        ok: false,
+        duplicatePhone: dup,
+        error: dup
+          ? 'This mobile number is already linked to another RailQuick account. Please enter a different mobile number.'
+          : error.message,
+      };
+    }
+    return { ok: true };
+  } catch (e: any) {
+    return { ok: false, error: e?.message || 'Unable to sync profile to Supabase' };
+  }
 }
 
 export async function fetchUserProfilePhone(userId: string): Promise<string | null> {
@@ -513,15 +700,26 @@ export async function saveUserProfilePhone(
     };
   }
   const normalized = phoneCheck.normalized;
-
   const localKey = `rq_phone_${profile.id}`;
-  try {
-    window.localStorage.setItem(localKey, normalized);
-    window.localStorage.setItem(`rq_onboarded_${profile.id}`, '1');
-  } catch {}
 
   if (!isValidUuid(profile.id)) {
+    try {
+      window.localStorage.setItem(localKey, normalized);
+      window.localStorage.setItem(`rq_onboarded_${profile.id}`, '1');
+    } catch {}
     return { ok: true, phone: normalized };
+  }
+
+  // Enforce one-person-one-number across Supabase accounts before saving
+  const avail = await checkPhoneAvailability(normalized, profile.id);
+  if (!avail.available) {
+    return {
+      ok: false,
+      phone: '',
+      error:
+        avail.reason ||
+        'This mobile number is already linked to another RailQuick account. Please use a different number.',
+    };
   }
 
   try {
@@ -529,17 +727,18 @@ export async function saveUserProfilePhone(
       {
         id: profile.id,
         email: profile.email,
-        full_name: profile.fullName,
+        full_name: profile.preferredName || profile.fullName,
         preferred_name: profile.preferredName || profile.fullName,
         avatar_url: profile.avatarUrl,
         phone: normalized,
         onboarding_completed: true,
+        last_seen_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'id' }
     );
     // Graceful schema-cache fallback if older profiles columns don't include onboarding_completed / preferred_name yet
-    if (error && /schema cache|column|preferred_name|onboarding_completed/i.test(error.message || '')) {
+    if (error && /schema cache|column|preferred_name|onboarding_completed|last_seen_at/i.test(error.message || '')) {
       const legacyRes = await supabase.from('profiles').upsert(
         {
           id: profile.id,
@@ -553,6 +752,22 @@ export async function saveUserProfilePhone(
       );
       error = legacyRes.error;
     }
+    if (error) {
+      const dup = /duplicate_phone|23505|unique|already linked/i.test(error.message || '');
+      return {
+        ok: false,
+        phone: '',
+        error: dup
+          ? 'This mobile number is already linked to another RailQuick account. Please enter your own mobile number.'
+          : error.message,
+      };
+    }
+
+    try {
+      window.localStorage.setItem(localKey, normalized);
+      window.localStorage.setItem(`rq_onboarded_${profile.id}`, '1');
+    } catch {}
+
     supabase.auth
       .updateUser({
         data: {
@@ -562,10 +777,13 @@ export async function saveUserProfilePhone(
         },
       })
       .catch(() => {});
-    if (error) {
-      return { ok: false, phone: normalized, error: error.message };
-    }
-  } catch {}
+  } catch (e: any) {
+    return {
+      ok: false,
+      phone: '',
+      error: e?.message || 'Unable to save mobile number right now. Please try again.',
+    };
+  }
   return { ok: true, phone: normalized };
 }
 

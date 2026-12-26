@@ -37,6 +37,7 @@ export interface UserProfile {
   customMinOrder?: number | null;
   callStatus?: string | null;
   adminNotes?: string | null;
+  isPreview?: boolean;
 }
 
 export interface StoreSettings {
@@ -55,6 +56,21 @@ export interface PublicConfig {
   instagram_url: string;
   support_email: string;
   support_phone: string;
+}
+
+export interface AppPopupNotice {
+  id: string;
+  title: string;
+  message: string;
+  cta_label?: string | null;
+  cta_target?: string | null;
+  target_user_id?: string | null;
+  target_phone?: string | null;
+  send_inside?: boolean;
+  send_outside?: boolean;
+  is_active?: boolean;
+  expires_at?: string | null;
+  created_at?: string;
 }
 
 export interface CategoryItem {

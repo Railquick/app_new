@@ -181,8 +181,10 @@ async function callRailkitGuarded<T>(fn: () => Promise<T>, timeoutMs = 8000): Pr
 }
 
 const catalogCache: { ts: number; data: any } = { ts: 0, data: null };
+let catalogInFlight: Promise<any> | null = null;
 const CATALOG_CACHE_TTL_MS = 30_000;
 const storeStatusCache: { ts: number; data: any } = { ts: 0, data: null };
+let storeStatusInFlight: Promise<any> | null = null;
 const STORE_STATUS_CACHE_TTL_MS = 2_000;
 const orderIdempotencyCache = new Map<string, { ts: number; order: any }>();
 const ORDER_IDEM_TTL_MS = 10 * 60_000;
@@ -228,6 +230,7 @@ const memoryOrders = new Map<string, any>();
 // Live RailKit key cache (server-only, never exposed to client JS)
 let cachedRailkitKey = ENV_RAILKIT_KEY;
 let lastKeyCheck = 0;
+let railkitKeyInFlight: Promise<string> | null = null;
 
 function isValidRailkitKey(val?: string | null): boolean {
   const s = String(val || '').trim();
@@ -252,33 +255,43 @@ function withTimeout<T>(promise: PromiseLike<T>, ms: number): Promise<T> {
 
 async function ensureRailkitKey(force = false): Promise<string> {
   const now = Date.now();
-  if (!force && now - lastKeyCheck < 15000 && isValidRailkitKey(cachedRailkitKey)) {
+  if (!force && now - lastKeyCheck < 60_000 && isValidRailkitKey(cachedRailkitKey)) {
     configure(cachedRailkitKey);
     return cachedRailkitKey;
   }
-  lastKeyCheck = now;
-  if (supabaseAdmin) {
-    try {
-      const { data, error } = await withTimeout(
-        supabaseAdmin
-          .from('app_config')
-          .select('value')
-          .eq('key', 'railkit_api_key')
-          .maybeSingle(),
-        2200
-      );
-      if (!error && isValidRailkitKey(data?.value)) {
-        cachedRailkitKey = String(data?.value).trim();
+  if (!force && railkitKeyInFlight) {
+    return railkitKeyInFlight;
+  }
+  railkitKeyInFlight = (async () => {
+    lastKeyCheck = Date.now();
+    if (supabaseAdmin) {
+      try {
+        const { data, error } = await withTimeout(
+          supabaseAdmin
+            .from('app_config')
+            .select('value')
+            .eq('key', 'railkit_api_key')
+            .maybeSingle(),
+          2200
+        );
+        if (!error && isValidRailkitKey(data?.value)) {
+          cachedRailkitKey = String(data?.value).trim();
+        }
+      } catch {
+        // Fallback immediately to env key if Supabase times out or offline
       }
-    } catch {
-      // Fallback immediately to env key if Supabase times out or offline
     }
-  }
-  if (!isValidRailkitKey(cachedRailkitKey)) {
-    cachedRailkitKey = ENV_RAILKIT_KEY;
-  }
-  configure(cachedRailkitKey);
-  return cachedRailkitKey;
+    if (!isValidRailkitKey(cachedRailkitKey)) {
+      cachedRailkitKey = ENV_RAILKIT_KEY;
+    }
+    if (isValidRailkitKey(cachedRailkitKey)) {
+      configure(cachedRailkitKey);
+    }
+    return cachedRailkitKey;
+  })().finally(() => {
+    railkitKeyInFlight = null;
+  });
+  return railkitKeyInFlight;
 }
 
 if (ENV_RAILKIT_KEY) {
@@ -826,17 +839,24 @@ app.get('/api/store-status', async (req, res) => {
   };
 
   if (!supabaseAdmin) {
-    return res.json({ store: fallbackStore, config: fallbackPublicConfig, source: 'fallback' });
+    const fbPayload = { store: fallbackStore, config: fallbackPublicConfig, source: 'fallback' };
+    storeStatusCache.ts = Date.now();
+    storeStatusCache.data = fbPayload;
+    return res.json(fbPayload);
   }
 
   try {
-    const [storeRes, cfgRes] = await withTimeout(
-      Promise.all([
-        supabaseAdmin.from('store_settings').select('*').eq('station_code', 'ANVT').maybeSingle(),
-        supabaseAdmin.from('app_config').select('key,value').in('key', ['instagram_url', 'support_email', 'support_phone']),
-      ]),
-      2500
-    );
+    if (!storeStatusInFlight || forceFresh) {
+      storeStatusInFlight = withTimeout(
+        Promise.all([
+          supabaseAdmin.from('store_settings').select('*').eq('station_code', 'ANVT').maybeSingle(),
+          supabaseAdmin.from('app_config').select('key,value').in('key', ['instagram_url', 'support_email', 'support_phone']),
+        ]),
+        2500
+      );
+    }
+    const [storeRes, cfgRes] = await storeStatusInFlight;
+    storeStatusInFlight = null;
 
     const configMap = { ...fallbackPublicConfig };
     if (Array.isArray(cfgRes.data)) {
@@ -874,7 +894,11 @@ app.get('/api/store-status', async (req, res) => {
     storeStatusCache.data = payload;
     return res.json(payload);
   } catch {
-    return res.json({ store: fallbackStore, config: fallbackPublicConfig, source: 'fallback' });
+    storeStatusInFlight = null;
+    const fbPayload = storeStatusCache.data || { store: fallbackStore, config: fallbackPublicConfig, source: 'fallback' };
+    storeStatusCache.ts = Date.now();
+    storeStatusCache.data = fbPayload;
+    return res.json(fbPayload);
   }
 });
 
@@ -1032,14 +1056,18 @@ app.get('/api/catalog', async (req, res) => {
     return respondWithPagination(fb);
   }
   try {
-    const [catRes, prodRes, spotRes] = await withTimeout(
-      Promise.all([
-        supabaseAdmin.from('categories').select('*').order('sort_order', { ascending: true }),
-        supabaseAdmin.from('products').select('*').order('sort_order', { ascending: true }),
-        supabaseAdmin.from('featured_spotlights').select('*').order('sort_order', { ascending: true }),
-      ]),
-      2500
-    );
+    if (!catalogInFlight || req.query.fresh === '1') {
+      catalogInFlight = withTimeout(
+        Promise.all([
+          supabaseAdmin.from('categories').select('*').order('sort_order', { ascending: true }),
+          supabaseAdmin.from('products').select('*').order('sort_order', { ascending: true }),
+          supabaseAdmin.from('featured_spotlights').select('*').order('sort_order', { ascending: true }),
+        ]),
+        2500
+      );
+    }
+    const [catRes, prodRes, spotRes] = await catalogInFlight;
+    catalogInFlight = null;
 
     const hasDbCats = !catRes.error && Array.isArray(catRes.data) && catRes.data.length > 0;
     const hasDbProds = !prodRes.error && Array.isArray(prodRes.data) && prodRes.data.length > 0;
@@ -1077,7 +1105,11 @@ app.get('/api/catalog', async (req, res) => {
     catalogCache.data = payload;
     return respondWithPagination(payload);
   } catch {
-    return respondWithPagination({ categories: FALLBACK_CATEGORIES, products: FALLBACK_PRODUCTS, spotlights: null, source: 'fallback' });
+    catalogInFlight = null;
+    const fbPayload = catalogCache.data || { categories: FALLBACK_CATEGORIES, products: FALLBACK_PRODUCTS, spotlights: null, source: 'fallback' };
+    catalogCache.ts = Date.now() - CATALOG_CACHE_TTL_MS + 10_000;
+    catalogCache.data = fbPayload;
+    return respondWithPagination(fbPayload);
   }
 });
 
@@ -1437,11 +1469,26 @@ app.post('/api/orders', requireAuth, writeLimiter, async (req, res) => {
   let userProfileOverrides: any = {};
   if (supabaseAdmin) {
     try {
-      const { data: storeRow } = await supabaseAdmin
-        .from('store_settings')
-        .select('is_open, closed_message, min_free_delivery, delivery_fee, discounted_delivery_fee, handling_fee')
-        .eq('station_code', 'ANVT')
-        .maybeSingle();
+      const [storeRes, profRes, prodsRes] = await withTimeout(
+        Promise.all([
+          supabaseAdmin
+            .from('store_settings')
+            .select('is_open, closed_message, min_free_delivery, delivery_fee, discounted_delivery_fee, handling_fee')
+            .eq('station_code', 'ANVT')
+            .maybeSingle(),
+          safeUserId
+            ? supabaseAdmin
+                .from('profiles')
+                .select('is_blocked, allow_ordering, custom_delivery_fee, custom_min_order')
+                .eq('id', safeUserId)
+                .maybeSingle()
+            : Promise.resolve({ data: null }),
+          supabaseAdmin.from('products').select('*').eq('in_stock', true),
+        ]),
+        2500
+      );
+
+      const storeRow = (storeRes as any)?.data;
       if (storeRow && storeRow.is_open === false) {
         return res.status(409).json({
           success: false,
@@ -1457,24 +1504,18 @@ app.post('/api/orders', requireAuth, writeLimiter, async (req, res) => {
           handlingFee: storeRow.handling_fee,
         };
       }
-      if (safeUserId) {
-        const { data: prof } = await supabaseAdmin
-          .from('profiles')
-          .select('is_blocked, allow_ordering, custom_delivery_fee, custom_min_order')
-          .eq('id', safeUserId)
-          .maybeSingle();
-        if (prof && ((prof as any).is_blocked || (prof as any).allow_ordering === false)) {
-          return res.status(403).json({
-            success: false,
-            orderingPausedForUser: true,
-            error: 'Checkout is currently paused for your account. Contact RailQuick support.',
-          });
-        }
-        if (prof) {
-          userProfileOverrides = prof;
-        }
+      const prof = (profRes as any)?.data;
+      if (prof && ((prof as any).is_blocked || (prof as any).allow_ordering === false)) {
+        return res.status(403).json({
+          success: false,
+          orderingPausedForUser: true,
+          error: 'Checkout is currently paused for your account. Contact RailQuick support.',
+        });
       }
-      const { data: dbProds } = await supabaseAdmin.from('products').select('*').eq('in_stock', true);
+      if (prof) {
+        userProfileOverrides = prof;
+      }
+      const dbProds = (prodsRes as any)?.data;
       if (dbProds?.length) catalogProducts = dbProds;
     } catch {}
   }
@@ -1961,7 +2002,11 @@ app.post('/api/profile', requireAuth, async (req, res) => {
     last_seat: payload.last_seat !== undefined ? (payload.last_seat ? String(payload.last_seat) : null) : undefined,
   });
   if (!result.ok) {
-    return res.status(500).json({ success: false, error: result.error });
+    return res.status(result.duplicatePhone ? 409 : 500).json({
+      success: false,
+      duplicatePhone: Boolean(result.duplicatePhone),
+      error: result.error,
+    });
   }
   return res.json({ success: true });
 });

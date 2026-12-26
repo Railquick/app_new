@@ -8,15 +8,21 @@ import {
   fetchUserProfileDetails,
   saveUserProfilePhone,
   saveUserProfileName,
+  updateUserProfileFields,
   handleOAuthRedirectUrl,
   isCapacitorNative,
+  shouldUseDirectSupabase,
+  showSystemNotification,
   updateNativeSystemBars,
 } from './lib/supabase';
 import { trackUserEvent, syncCartToSupabase } from './lib/analytics';
+import { fetchUserOrdersClient } from './lib/ordersClient';
+import { fetchLiveTrainClient } from './lib/railwayClient';
 import { detectUserLocation, readCachedGrantedLocation, watchUserLocation } from './lib/location';
 import { dispatchAppBack, useBackHandler } from './lib/backHandler';
 import { computeAnvtCutoffState, isJourneyCompletedOrStale, isJourneyFinished } from './lib/anvtTimer';
 import type {
+  AppPopupNotice,
   AppScreen,
   AppTheme,
   CartItem,
@@ -149,14 +155,7 @@ export function App() {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [cart, setCart] = useState<Record<string, CartItem>>({});
   const [storeTab, setStoreTab] = useState<StoreTab>('home');
-  const [appTheme, setAppTheme] = useState<AppTheme>(() => {
-    try {
-      // Blinkit-style light home by default; an explicit Dark toggle in Profile is still respected.
-      return window.localStorage.getItem('rq_theme_v2') === 'dark' ? 'dark' : 'light';
-    } catch {
-      return 'light';
-    }
-  });
+  const [appTheme, setAppTheme] = useState<AppTheme>('light');
   const [cartOpen, setCartOpen] = useState(false);
   const [pnrModalOpen, setPnrModalOpen] = useState(false);
   const [checkTrainOpen, setCheckTrainOpen] = useState(false);
@@ -208,6 +207,7 @@ export function App() {
   const [accountInitialTab, setAccountInitialTab] = useState<'main' | 'orders' | 'refunds'>('main');
   const [selectedProduct, setSelectedProduct] = useState<ProductItem | null>(null);
   const [livePopup, setLivePopup] = useState<{ title: string; subtitle: string } | null>(null);
+  const [broadcastPopup, setBroadcastPopup] = useState<AppPopupNotice | null>(null);
   const [externalTrackingOrder, setExternalTrackingOrder] = useState<OrderRecord | null>(null);
   const prevOrderStatusRef = useRef<Map<string, string>>(new Map());
 
@@ -233,6 +233,31 @@ export function App() {
     return true;
   };
 
+  const processIncomingPopup = useCallback((popup: AppPopupNotice | null) => {
+    if (!popup || !popup.is_active || !popup.title || !popup.message) return;
+    if (popup.expires_at && Date.parse(popup.expires_at) < Date.now()) return;
+    const u = userRef.current;
+    if (popup.target_user_id && (!u || popup.target_user_id !== u.id)) return;
+    if (popup.target_phone) {
+      const targetDigits = popup.target_phone.replace(/\D/g, '').slice(-10);
+      const userDigits = String(u?.phone || '').replace(/\D/g, '').slice(-10);
+      if (!targetDigits || targetDigits !== userDigits) return;
+    }
+    try {
+      if (popup.send_outside && !window.localStorage.getItem(`rq_notif_popup_${popup.id}`)) {
+        window.localStorage.setItem(`rq_notif_popup_${popup.id}`, '1');
+        void showSystemNotification({
+          title: popup.title,
+          body: popup.message,
+          id: Math.abs(Array.from(popup.id).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 17)),
+        });
+      }
+      if (popup.send_inside && !window.localStorage.getItem(`rq_seen_popup_${popup.id}`)) {
+        setBroadcastPopup(popup);
+      }
+    } catch {}
+  }, []);
+
   const fetchStoreStatus = useCallback(async (forceFresh = false): Promise<boolean | null> => {
     if (
       import.meta.env.DEV &&
@@ -241,65 +266,160 @@ export function App() {
     ) {
       return false;
     }
+    let resolvedOpen: boolean | null = null;
+    if (!shouldUseDirectSupabase()) {
+      try {
+        const url = forceFresh ? '/api/store-status?fresh=1' : '/api/store-status';
+        const res = await fetch(resolveApiUrl(url));
+        const json = await safeParseJson<any>(res);
+        if (json?.store && isNewPayload('store', json.store)) {
+          setStoreSettings(json.store);
+          resolvedOpen = typeof json.store.is_open === 'boolean' ? json.store.is_open : null;
+        }
+        if (json?.config && isNewPayload('config', json.config)) {
+          setPublicConfig(json.config);
+        }
+        if (json?.store && resolvedOpen === null) {
+          resolvedOpen = typeof json.store.is_open === 'boolean' ? json.store.is_open : null;
+        }
+        if (resolvedOpen !== null) {
+          void Promise.resolve(
+            supabase
+              .from('app_popups')
+              .select('*')
+              .eq('is_active', true)
+              .order('created_at', { ascending: false })
+              .limit(3)
+          )
+            .then(({ data }) => {
+              if (Array.isArray(data) && data.length > 0) {
+                processIncomingPopup(data[0] as AppPopupNotice);
+              }
+            })
+            .catch(() => {});
+          return resolvedOpen;
+        }
+      } catch {}
+    }
+
     try {
-      const url = forceFresh ? '/api/store-status?fresh=1' : '/api/store-status';
-      const res = await fetch(resolveApiUrl(url));
-      const json = await safeParseJson<any>(res);
-      if (json?.store && isNewPayload('store', json.store)) {
-        setStoreSettings(json.store);
-        return typeof json.store.is_open === 'boolean' ? json.store.is_open : null;
-      }
-      if (json?.config && isNewPayload('config', json.config)) {
-        setPublicConfig(json.config);
-      }
-      if (json?.store) {
-        return typeof json.store.is_open === 'boolean' ? json.store.is_open : null;
-      }
-    } catch {}
-    // Direct Supabase fallback so APK stays live even when /api is unreachable
-    try {
-      const { data: storeRow } = await supabase
-        .from('store_settings')
-        .select('*')
-        .eq('station_code', 'ANVT')
-        .maybeSingle();
+      const [storeRes, cfgRes, popupsRes] = await Promise.all([
+        supabase.from('store_settings').select('*').eq('station_code', 'ANVT').maybeSingle(),
+        supabase
+          .from('app_config')
+          .select('key,value')
+          .in('key', ['instagram_url', 'support_email', 'support_phone', 'app_popup', 'global_popup']),
+        supabase
+          .from('app_popups')
+          .select('*')
+          .eq('is_active', true)
+          .order('created_at', { ascending: false })
+          .limit(3),
+      ]);
+
+      const storeRow = storeRes.data as any;
       if (storeRow && isNewPayload('store', storeRow)) {
-        setStoreSettings(storeRow as StoreSettings);
+        const rawClosedMsg = String(storeRow.closed_message || '').trim();
+        const compactClosedMsg =
+          !rawClosedMsg || /temporarily paused|reopens shortly|store is currently closed/i.test(rawClosedMsg)
+            ? 'Due to high demand'
+            : rawClosedMsg;
+        setStoreSettings({
+          ...DEFAULT_STORE,
+          ...storeRow,
+          closed_message: compactClosedMsg,
+          min_free_delivery: storeRow.min_free_delivery ?? 149,
+          delivery_fee: storeRow.delivery_fee ?? 20,
+          discounted_delivery_fee: storeRow.discounted_delivery_fee ?? 5,
+          handling_fee: storeRow.handling_fee ?? 5,
+        });
       }
+
+      if (Array.isArray(cfgRes.data) && cfgRes.data.length > 0) {
+        const cfgMap: Record<string, string> = {};
+        for (const r of cfgRes.data as any[]) {
+          cfgMap[r.key] = r.value;
+        }
+        const nextConfig: PublicConfig = {
+          instagram_url: cfgMap.instagram_url || DEFAULT_CONFIG.instagram_url,
+          support_email: cfgMap.support_email || DEFAULT_CONFIG.support_email,
+          support_phone: cfgMap.support_phone || DEFAULT_CONFIG.support_phone,
+        };
+        if (isNewPayload('config', nextConfig)) {
+          setPublicConfig(nextConfig);
+        }
+        const jsonPopupRaw = cfgMap.app_popup || cfgMap.global_popup;
+        if (jsonPopupRaw) {
+          try {
+            const parsed = JSON.parse(jsonPopupRaw);
+            if (parsed && parsed.title && parsed.message) {
+              processIncomingPopup({
+                id: parsed.id || `cfg-${String(parsed.title).slice(0, 16)}`,
+                title: String(parsed.title),
+                message: String(parsed.message),
+                cta_label: parsed.cta_label || null,
+                cta_target: parsed.cta_target || null,
+                send_inside: parsed.send_inside !== false,
+                send_outside: parsed.send_outside !== false,
+                is_active: parsed.is_active !== false,
+                created_at: new Date().toISOString(),
+              });
+            }
+          } catch {}
+        }
+      }
+
+      if (Array.isArray(popupsRes.data) && popupsRes.data.length > 0) {
+        processIncomingPopup(popupsRes.data[0] as AppPopupNotice);
+      }
+
       return typeof storeRow?.is_open === 'boolean' ? storeRow.is_open : null;
     } catch {
       return null;
     }
-  }, []);
+  }, [processIncomingPopup]);
 
   const fetchCatalog = useCallback(async () => {
-    try {
-      const res = await fetch(resolveApiUrl('/api/catalog'));
-      const json = await safeParseJson<any>(res);
-      if (json) {
-        if (Array.isArray(json.categories) && isNewPayload('categories', json.categories)) {
-          setCategories(json.categories);
+    if (!shouldUseDirectSupabase()) {
+      try {
+        const res = await fetch(resolveApiUrl('/api/catalog'));
+        const json = await safeParseJson<any>(res);
+        if (json) {
+          if (Array.isArray(json.categories) && isNewPayload('categories', json.categories)) {
+            setCategories(json.categories);
+          }
+          if (Array.isArray(json.products) && isNewPayload('products', json.products)) {
+            setProducts(json.products);
+          }
+          if (Array.isArray(json.spotlights) && isNewPayload('spotlights', json.spotlights)) {
+            setSpotlights(json.spotlights);
+          }
+          return;
         }
-        if (Array.isArray(json.products) && isNewPayload('products', json.products)) {
-          setProducts(json.products);
-        }
-        if (Array.isArray(json.spotlights) && isNewPayload('spotlights', json.spotlights)) {
-          setSpotlights(json.spotlights);
-        }
-        return;
-      }
-    } catch {}
+      } catch {}
+    }
+
     try {
       const [catRes, prodRes, spotRes] = await Promise.all([
         supabase.from('categories').select('*').eq('is_active', true).order('sort_order', { ascending: true }),
-        supabase.from('products').select('*').eq('is_available', true).order('sort_order', { ascending: true }),
+        supabase.from('products').select('*').eq('in_stock', true).order('sort_order', { ascending: true }),
         supabase.from('featured_spotlights').select('*').eq('is_active', true).order('sort_order', { ascending: true }),
       ]);
-      if (Array.isArray(catRes.data) && catRes.data.length > 0 && isNewPayload('categories', catRes.data)) {
-        setCategories(catRes.data as CategoryItem[]);
+      if (Array.isArray(catRes.data) && catRes.data.length > 0) {
+        const filteredCats = catRes.data.filter(
+          (c: any) => c.mode !== 'cafe' && !String(c.id).startsWith('cafe-')
+        );
+        if (filteredCats.length > 0 && isNewPayload('categories', filteredCats)) {
+          setCategories(filteredCats as CategoryItem[]);
+        }
       }
-      if (Array.isArray(prodRes.data) && prodRes.data.length > 0 && isNewPayload('products', prodRes.data)) {
-        setProducts(prodRes.data as ProductItem[]);
+      if (Array.isArray(prodRes.data) && prodRes.data.length > 0) {
+        const filteredProds = prodRes.data.filter(
+          (p: any) => p.in_stock !== false && p.mode !== 'cafe' && !String(p.id).startsWith('cafe-')
+        );
+        if (filteredProds.length > 0 && isNewPayload('products', filteredProds)) {
+          setProducts(filteredProds as ProductItem[]);
+        }
       }
       if (Array.isArray(spotRes.data) && isNewPayload('spotlights', spotRes.data)) {
         setSpotlights(spotRes.data as FeaturedSpotlightItem[]);
@@ -314,13 +434,8 @@ export function App() {
 
   const fetchOrders = useCallback(async (u: UserProfile) => {
     try {
-      const res = await apiFetch('/api/orders', {
-        headers: { 'x-user-id': u.id, 'x-user-email': u.email },
-      });
-      const json = await safeParseJson<any>(res);
-      if (json?.success && Array.isArray(json.orders) && isNewPayload('orders', json.orders)) {
-        const nextOrders: OrderRecord[] = json.orders;
-        // Trigger live popup when any order moves from pending_vendor -> confirmed / out_for_delivery / delivered
+      const nextOrders = await fetchUserOrdersClient(u);
+      if (Array.isArray(nextOrders) && isNewPayload('orders', nextOrders)) {
         for (const ord of nextOrders) {
           const prevSt = prevOrderStatusRef.current.get(ord.order_code);
           const curSt = String(ord.status || '').toLowerCase();
@@ -333,10 +448,10 @@ export function App() {
                 : curSt === 'delivered'
                 ? 'Delivered to Your Seat'
                 : curSt.replace(/_/g, ' ').toUpperCase();
-            showToastPopup(
-              `${ord.order_code} • ${friendlyStatus}`,
-              `Live status updated for Coach ${ord.coach}, Seat ${ord.seat_number}`
-            );
+            const msgTitle = `${ord.order_code} • ${friendlyStatus}`;
+            const msgBody = `Live status updated for Coach ${ord.coach}, Seat ${ord.seat_number}`;
+            showToastPopup(msgTitle, msgBody);
+            void showSystemNotification({ title: msgTitle, body: msgBody });
           }
           prevOrderStatusRef.current.set(ord.order_code, curSt);
         }
@@ -363,8 +478,7 @@ export function App() {
     if (Date.now() - lastJourneyResolvedAtRef.current < 3 * 60 * 1000) return;
     revalidatingRef.current = true;
     try {
-      const res = await apiFetch(`/api/train/${j.trainNumber}/live?date=${j.formattedDate}&exact=1`);
-      const json = await res.json();
+      const json = await fetchLiveTrainClient(j.trainNumber, j.formattedDate, true, u);
       if (!json?.success || !json.data) return;
       const d = json.data;
       const merged: JourneyContext = {
@@ -408,11 +522,14 @@ export function App() {
       setUserLocation(loc);
       if (loc.permission === 'granted') {
         setUser((prev) => (prev ? { ...prev, lastLocation: loc } : prev));
-        apiFetch('/api/profile', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ last_location: loc }),
-        }).catch(() => {});
+        void updateUserProfileFields(activeUser.id, activeUser.email, { last_location: loc });
+        if (!shouldUseDirectSupabase()) {
+          apiFetch('/api/profile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ last_location: loc }),
+          }).catch(() => {});
+        }
       }
       trackUserEvent({
         user: { ...activeUser, lastLocation: loc.permission === 'granted' ? loc : activeUser.lastLocation },
@@ -599,13 +716,15 @@ export function App() {
           // Check local + Supabase profile onboarding state & backend profile before routing
           const details = await fetchUserProfileDetails(sessionUser.id);
           let serverProfile: any = null;
-          try {
-            const pRes = await apiFetch('/api/profile');
-            const pJson = await pRes.json();
-            if (pJson?.success && pJson.profile) serverProfile = pJson.profile;
-          } catch {}
+          if (!shouldUseDirectSupabase()) {
+            try {
+              const pRes = await apiFetch('/api/profile');
+              const pJson = await safeParseJson<any>(pRes);
+              if (pJson?.success && pJson.profile) serverProfile = pJson.profile;
+            } catch {}
+          }
 
-          if (serverProfile?.is_blocked) {
+          if (serverProfile?.is_blocked || details.isBlocked) {
             await supabase.auth.signOut().catch(() => {});
             setUser(null);
             setJourney(null);
@@ -625,12 +744,24 @@ export function App() {
             digits.length >= 10 &&
             Boolean(resolvedName);
 
+          const rawSavedLoc = serverProfile?.last_location || details.lastLocation;
+          const validSavedLoc =
+            rawSavedLoc?.permission === 'granted' &&
+            rawSavedLoc?.label &&
+            rawSavedLoc.label !== 'Express Seat Delivery'
+              ? (rawSavedLoc as UserLocationInfo)
+              : undefined;
+          if (validSavedLoc) {
+            setUserLocation((prev) => prev || validSavedLoc);
+          }
+
           const hydratedUser: UserProfile = {
             ...sessionUser,
             fullName: resolvedName,
             preferredName: serverProfile?.preferred_name || details.preferredName || sessionUser.preferredName,
             phone: resolvedPhone,
             onboardingCompleted: isOnboarded,
+            lastLocation: validSavedLoc,
             allowOrdering: serverProfile?.allow_ordering ?? details.allowOrdering ?? true,
             vipPriority: serverProfile?.vip_priority ?? details.vipPriority ?? false,
             customDeliveryFee:
@@ -641,8 +772,8 @@ export function App() {
               typeof serverProfile?.custom_min_order === 'number'
                 ? serverProfile.custom_min_order
                 : details.customMinOrder ?? null,
-            callStatus: serverProfile?.call_status ?? null,
-            adminNotes: serverProfile?.admin_notes ?? null,
+            callStatus: serverProfile?.call_status ?? details.callStatus ?? null,
+            adminNotes: serverProfile?.admin_notes ?? details.adminNotes ?? null,
           };
           setUser(hydratedUser);
 
@@ -690,13 +821,15 @@ export function App() {
         syncedUserKey = u.id;
         const details = await fetchUserProfileDetails(u.id);
         let serverProfile: any = null;
-        try {
-          const pRes = await apiFetch('/api/profile');
-          const pJson = await pRes.json();
-          if (pJson?.success && pJson.profile) serverProfile = pJson.profile;
-        } catch {}
+        if (!shouldUseDirectSupabase()) {
+          try {
+            const pRes = await apiFetch('/api/profile');
+            const pJson = await safeParseJson<any>(pRes);
+            if (pJson?.success && pJson.profile) serverProfile = pJson.profile;
+          } catch {}
+        }
 
-        if (serverProfile?.is_blocked) {
+        if (serverProfile?.is_blocked || details.isBlocked) {
           await supabase.auth.signOut().catch(() => {});
           setUser(null);
           setJourney(null);
@@ -716,11 +849,12 @@ export function App() {
           digits.length >= 10 &&
           Boolean(resolvedName);
 
+        const rawSavedLoc = serverProfile?.last_location || details.lastLocation;
         const validSavedLoc =
-          serverProfile?.last_location?.permission === 'granted' &&
-          serverProfile?.last_location?.label &&
-          serverProfile.last_location.label !== 'Express Seat Delivery'
-            ? (serverProfile.last_location as UserLocationInfo)
+          rawSavedLoc?.permission === 'granted' &&
+          rawSavedLoc?.label &&
+          rawSavedLoc.label !== 'Express Seat Delivery'
+            ? (rawSavedLoc as UserLocationInfo)
             : undefined;
         if (validSavedLoc) {
           setUserLocation((prev) => prev || validSavedLoc);
@@ -743,8 +877,8 @@ export function App() {
             typeof serverProfile?.custom_min_order === 'number'
               ? serverProfile.custom_min_order
               : details.customMinOrder ?? null,
-          callStatus: serverProfile?.call_status ?? null,
-          adminNotes: serverProfile?.admin_notes ?? null,
+          callStatus: serverProfile?.call_status ?? details.callStatus ?? null,
+          adminNotes: serverProfile?.admin_notes ?? details.adminNotes ?? null,
         };
         setUser(hydratedUser);
         if (screenRef.current === 'login' || screenRef.current === 'splash') {
@@ -933,6 +1067,14 @@ export function App() {
           );
         }
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'app_popups' },
+        (payload) => {
+          const popupRow = payload.new as AppPopupNotice | undefined;
+          if (popupRow) processIncomingPopup(popupRow);
+        }
+      )
       .subscribe();
 
     // Realtime handles instant updates; this light fallback runs only while the app is visible
@@ -992,11 +1134,14 @@ export function App() {
       setUser((prev) => (prev ? { ...prev, lastLocation: loc } : prev));
       if (loc.label && loc.label !== lastLiveLocationLabelRef.current) {
         lastLiveLocationLabelRef.current = loc.label;
-        apiFetch('/api/profile', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ last_location: loc }),
-        }).catch(() => {});
+        void updateUserProfileFields(user.id, user.email, { last_location: loc });
+        if (!shouldUseDirectSupabase()) {
+          apiFetch('/api/profile', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ last_location: loc }),
+          }).catch(() => {});
+        }
         trackUserEvent({
           user: { ...user, lastLocation: loc },
           eventType: 'location_updated',
@@ -1133,23 +1278,15 @@ export function App() {
 
   const routeJourneyToOrderingOrFallback = useCallback(
     async (j: JourneyContext) => {
-      // Refresh latest live store_settings from Supabase before deciding
-      try {
-        const res = await fetch('/api/store-status');
-        const json = await res.json();
-        if (json.store) {
-          setStoreSettings(json.store);
-        }
-      } catch {}
+      await fetchStoreStatus(true);
 
       if (j.serviceability?.isArrivingAtAnvt) {
-        // Always open store_home (when storeSettings.is_open is false, store shows "Store was closed" + ordering lock & locked Cafe!)
         setScreen('store_home');
       } else {
         setScreen('coming_soon');
       }
     },
-    []
+    [fetchStoreStatus]
   );
 
   const navigateToLiveStatus = useCallback(
@@ -1178,10 +1315,12 @@ export function App() {
     const activeTarget = liveStatusJourney || journey;
     if (!activeTarget?.trainNumber) return;
     try {
-      const res = await apiFetch(
-        `/api/train/${activeTarget.trainNumber}/live?date=${activeTarget.formattedDate}&exact=1`
+      const json = await fetchLiveTrainClient(
+        activeTarget.trainNumber,
+        activeTarget.formattedDate,
+        true,
+        user
       );
-      const json = await res.json();
       if (json.success && json.data) {
         const d = json.data;
         const mergeFields = (prev: JourneyContext | null): JourneyContext | null => {
@@ -1316,16 +1455,24 @@ export function App() {
     };
     setUser(completedUser);
 
-    apiFetch('/api/profile', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        preferred_name: nameRes.name,
-        full_name: nameRes.name,
-        phone: phoneRes.phone,
-        onboarding_completed: true,
-      }),
-    }).catch(() => {});
+    void updateUserProfileFields(user.id, user.email, {
+      preferred_name: nameRes.name,
+      full_name: nameRes.name,
+      phone: phoneRes.phone,
+      onboarding_completed: true,
+    });
+    if (!shouldUseDirectSupabase()) {
+      apiFetch('/api/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          preferred_name: nameRes.name,
+          full_name: nameRes.name,
+          phone: phoneRes.phone,
+          onboarding_completed: true,
+        }),
+      }).catch(() => {});
+    }
 
     const browseJourney = journey || createBrowseJourney();
     if (!journey) setJourney(browseJourney);
@@ -1357,16 +1504,24 @@ export function App() {
       onboardingCompleted: true,
     };
     setUser(updatedUser);
-    apiFetch('/api/profile', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        preferred_name: nameRes.name,
-        full_name: nameRes.name,
-        phone: phoneRes.phone,
-        onboarding_completed: true,
-      }),
-    }).catch(() => {});
+    void updateUserProfileFields(user.id, user.email, {
+      preferred_name: nameRes.name,
+      full_name: nameRes.name,
+      phone: phoneRes.phone,
+      onboarding_completed: true,
+    });
+    if (!shouldUseDirectSupabase()) {
+      apiFetch('/api/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          preferred_name: nameRes.name,
+          full_name: nameRes.name,
+          phone: phoneRes.phone,
+          onboarding_completed: true,
+        }),
+      }).catch(() => {});
+    }
     return { ok: true };
   };
 
@@ -1429,6 +1584,39 @@ export function App() {
             </div>
           )}
         </AnimatePresence>
+
+        {/* Admin Broadcast In-App Popup (Supabase app_popups / app_config) */}
+        {broadcastPopup && (
+          <div className="fixed inset-0 z-[95] bg-black/55 backdrop-blur-xs flex items-center justify-center p-5">
+            <div className="w-full max-w-[360px] rounded-[26px] bg-white border border-slate-200 p-5 shadow-2xl text-slate-900">
+              <div className="flex items-center gap-2.5 mb-2">
+                <img
+                  src="/assets/railquick-logo.png"
+                  alt="RailQuick"
+                  className="w-8 h-8 rounded-xl object-contain bg-emerald-50 p-1"
+                />
+                <h3 className="text-[16px] font-black leading-snug">{broadcastPopup.title}</h3>
+              </div>
+              <p className="text-[13px] font-medium text-slate-600 leading-relaxed whitespace-pre-line">
+                {broadcastPopup.message}
+              </p>
+              <div className="mt-4 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      window.localStorage.setItem(`rq_seen_popup_${broadcastPopup.id}`, '1');
+                    } catch {}
+                    setBroadcastPopup(null);
+                  }}
+                  className="flex-1 h-10 rounded-xl bg-[#0C831F] hover:bg-[#0A6E1A] text-white text-xs font-black cursor-pointer"
+                >
+                  {broadcastPopup.cta_label || 'Got it'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         <AnimatePresence mode="wait">
           {screen === 'vendor_portal' && (
@@ -1606,11 +1794,9 @@ export function App() {
                   if (!prev) return prev;
                   const upd = { ...prev, coach, seatNumber: seat };
                   if (upd.sourceType === 'pnr') persistJourney(user?.id, upd);
-                  apiFetch('/api/profile', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ last_coach: coach, last_seat: seat }),
-                  }).catch(() => {});
+                  if (user) {
+                    void updateUserProfileFields(user.id, user.email, { last_coach: coach, last_seat: seat });
+                  }
                   trackUserEvent({
                     user,
                     eventType: 'seat_updated',
@@ -1705,11 +1891,13 @@ export function App() {
               const res = await saveUserProfilePhone(user, digits);
               if (res.ok) {
                 setUser((prev) => (prev ? { ...prev, phone: res.phone } : prev));
-                apiFetch('/api/profile', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ phone: res.phone }),
-                }).catch(() => {});
+                if (!shouldUseDirectSupabase()) {
+                  apiFetch('/api/profile', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ phone: res.phone }),
+                  }).catch(() => {});
+                }
               }
               return res;
             }}
@@ -1718,11 +1906,7 @@ export function App() {
                 if (!prev) return prev;
                 const upd = { ...prev, coach, seatNumber: seat };
                 if (upd.sourceType === 'pnr') persistJourney(user?.id, upd);
-                apiFetch('/api/profile', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ last_coach: coach, last_seat: seat }),
-                }).catch(() => {});
+                void updateUserProfileFields(user.id, user.email, { last_coach: coach, last_seat: seat });
                 trackUserEvent({
                   user,
                   eventType: 'seat_updated',
@@ -1769,17 +1953,26 @@ export function App() {
               setJourney(verifiedJ);
               persistJourney(user.id, verifiedJ);
               fetchStoreStatus(true);
-              apiFetch('/api/profile', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  last_pnr: verifiedJ.pnr || null,
-                  last_train_no: verifiedJ.trainNumber || null,
-                  last_train_name: verifiedJ.trainName || null,
-                  last_coach: verifiedJ.coach || null,
-                  last_seat: verifiedJ.seatNumber || null,
-                }),
-              }).catch(() => {});
+              void updateUserProfileFields(user.id, user.email, {
+                last_pnr: verifiedJ.pnr || null,
+                last_train_no: verifiedJ.trainNumber || null,
+                last_train_name: verifiedJ.trainName || null,
+                last_coach: verifiedJ.coach || null,
+                last_seat: verifiedJ.seatNumber || null,
+              });
+              if (!shouldUseDirectSupabase()) {
+                apiFetch('/api/profile', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    last_pnr: verifiedJ.pnr || null,
+                    last_train_no: verifiedJ.trainNumber || null,
+                    last_train_name: verifiedJ.trainName || null,
+                    last_coach: verifiedJ.coach || null,
+                    last_seat: verifiedJ.seatNumber || null,
+                  }),
+                }).catch(() => {});
+              }
               trackUserEvent({
                 user,
                 eventType: 'pnr_verified',

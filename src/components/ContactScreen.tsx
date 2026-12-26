@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { PublicConfig, UserProfile } from '../types';
 import { openInstagramDirect, openWhatsAppDirect } from '../lib/supabase';
+import { submitContactMessageDirect } from '../lib/analytics';
 
 interface ContactScreenProps {
   user: UserProfile;
@@ -85,6 +86,20 @@ export const ContactScreen: React.FC<ContactScreenProps> = ({
       pnrNumber.trim() ? `*PNR:* ${pnrNumber.trim()}` : null,
       details.trim() ? `*Note:* ${details.trim()}` : null,
     ].filter(Boolean);
+
+    void submitContactMessageDirect({
+      user,
+      fullName: cleanName,
+      topic: selectedIssue,
+      pnrNumber: pnrNumber.trim() || null,
+      message: [
+        selectedIssue,
+        trainRef.trim() ? `Train #${trainRef.trim()}` : '',
+        details.trim(),
+      ]
+        .filter(Boolean)
+        .join(' — '),
+    });
 
     openWhatsAppDirect(supportPhoneDigits, lines.join('\n'));
     setSentOnWa(true);

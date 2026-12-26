@@ -24,7 +24,7 @@ import {
 import type { CoachPositionItem, JourneyContext, PublicConfig, UserProfile } from '../types';
 import { useBackHandler } from '../lib/backHandler';
 import { openExternalDirect, openInstagramDirect } from '../lib/supabase';
-import { apiFetch } from '../lib/api';
+import { fetchLiveTrainClient, lookupPnrClient, searchTrainsClient } from '../lib/railwayClient';
 import { TrainCoachDiagram } from './TrainCoachDiagram';
 
 interface PnrEntryScreenProps {
@@ -262,22 +262,14 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
       setShowDropdown(false);
       return;
     }
-    if (searchAbortRef.current) searchAbortRef.current.abort();
-    const ctrl = new AbortController();
-    searchAbortRef.current = ctrl;
     setNtesSearching(true);
     try {
-      const res = await apiFetch(`/api/train/search?q=${encodeURIComponent(raw)}`, {
-        signal: ctrl.signal,
-      });
-      const json = await res.json();
+      const json = await searchTrainsClient(raw);
       const list: TrainSuggestion[] = json.trains || [];
       setNtesSuggestions(list.slice(0, 6));
       setShowDropdown(true);
-    } catch (err: any) {
-      if (err?.name !== 'AbortError') {
-        setNtesSuggestions([]);
-      }
+    } catch {
+      setNtesSuggestions([]);
     } finally {
       setNtesSearching(false);
     }
@@ -314,11 +306,8 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await apiFetch(`/api/pnr/${cleaned}`, {
-        headers: { 'x-user-id': user.id },
-      });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
+      const json = await lookupPnrClient(cleaned, user);
+      if (!json.success || !json.data) {
         setErrorMsg(json.error || 'Could not verify this PNR number.');
         setLoading(false);
         return;
@@ -372,8 +361,7 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
         setLoading(true);
         setErrorMsg(null);
         try {
-          const searchRes = await apiFetch(`/api/train/search?q=${encodeURIComponent(q)}`);
-          const searchJson = await searchRes.json();
+          const searchJson = await searchTrainsClient(q);
           const list: TrainSuggestion[] = searchJson.trains || [];
           if (list.length === 1) {
             const only = list[0];
@@ -405,14 +393,9 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
           : effectiveMode === -1
             ? yesterdayOpt.value
             : isoToDDMMYYYY(customDateIso) || todayOpt.value;
-      const queryParams =
-        effectiveMode === 'auto' ? `date=${targetDate}` : `date=${targetDate}&exact=1`;
 
-      const res = await apiFetch(`/api/train/${rawCandidate}/live?${queryParams}`, {
-        headers: { 'x-user-id': user.id },
-      });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
+      const json = await fetchLiveTrainClient(rawCandidate, targetDate, effectiveMode !== 'auto', user);
+      if (!json.success || !json.data) {
         setErrorMsg(json.error || 'Train not currently running or live status unavailable.');
         setLoading(false);
         return;
@@ -464,8 +447,7 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
     }
     setFindLoading(true);
     try {
-      const res = await apiFetch(`/api/train/search?q=${encodeURIComponent(q.trim())}`);
-      const json = await res.json();
+      const json = await searchTrainsClient(q.trim());
       setFindResults(json.trains || []);
     } catch {
       setFindResults([]);
@@ -485,11 +467,8 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
     setCoachError(null);
     setCoachResult(null);
     try {
-      const res = await apiFetch(`/api/train/${num}/live?date=${todayOpt.value}`, {
-        headers: { 'x-user-id': user.id },
-      });
-      const json = await res.json();
-      if (!res.ok || !json.success || !json.data) {
+      const json = await fetchLiveTrainClient(num, todayOpt.value, false, user);
+      if (!json.success || !json.data) {
         setCoachError(json.error || 'Could not load train details right now.');
         setCoachLoading(false);
         return;

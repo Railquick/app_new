@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { JourneyContext, PublicConfig, UserProfile } from '../types';
 import { openInstagramDirect } from '../lib/supabase';
-import { apiFetch } from '../lib/api';
+import { submitTrainRequestDirect } from '../lib/analytics';
 import { useBackHandler } from '../lib/backHandler';
 
 interface ComingSoonScreenProps {
@@ -52,21 +52,14 @@ export const ComingSoonScreen: React.FC<ComingSoonScreenProps> = ({
   const handleRequestTrain = async () => {
     if (!requested) {
       setRequested(true);
-      try {
-        await apiFetch('/api/train-request', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            user_id: user.id,
-            user_email: user.email,
-            train_number: journey.trainNumber,
-            train_name: journey.trainName,
-            station_code: journey.boardingCode || journey.destinationCode || 'OTHER',
-            station_name: journey.boardingName || journey.destinationName || 'Outside ANVT',
-            pnr_number: journey.pnr || null,
-          }),
-        });
-      } catch {}
+      await submitTrainRequestDirect({
+        user,
+        trainNumber: journey.trainNumber,
+        trainName: journey.trainName,
+        stationCode: journey.boardingCode || journey.destinationCode || 'OTHER',
+        stationName: journey.boardingName || journey.destinationName || 'Outside ANVT',
+        pnrNumber: journey.pnr || null,
+      });
     }
     setShowToast(true);
     setTimeout(() => setShowToast(false), 2400);

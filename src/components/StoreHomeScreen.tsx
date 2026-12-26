@@ -52,9 +52,10 @@ import type {
 import { BlinkitOrderTracker } from './BlinkitOrderTracker';
 import { useBackHandler } from '../lib/backHandler';
 import { apiFetch } from '../lib/api';
+import { submitProductSuggestionDirect } from '../lib/analytics';
 import type { AnvtCutoffState } from '../lib/anvtTimer';
 import { groupItemsForDisplay } from '../lib/orderCategorizer';
-import { isCapacitorNative, nativeSpeechRecognition } from '../lib/supabase';
+import { isCapacitorNative, nativeSpeechRecognition, shouldUseDirectSupabase } from '../lib/supabase';
 
 interface StoreHomeScreenProps {
   theme: AppTheme;
@@ -187,32 +188,9 @@ const HOME_ALL_SLIDES: CampaignBannerSlide[] = [
     ctaTargetCategory: 'snacks',
   },
   {
-    id: 'rose-berry-cravings',
-    topHex: '#8C1255',
-    headerBg: 'linear-gradient(150deg, #740E46 0%, #B81F6E 52%, #610B3A 100%)',
-    hasChecks: true,
-    glowHex: 'rgba(244, 114, 182, 0.34)',
-    styleVariant: 'carnival',
-    eyebrow: 'DIRECT SEAT DROP',
-    badgeClass: 'rotate-1 bg-[#D9F94C] text-[#3B0820]',
-    headlinePrimary: 'Chilled Shakes',
-    headlineAccent: '& Sweets',
-    accentColorClass: 'text-[#FEF08A]',
-    sub: 'Amul Kool, Dairy Milk, treats & cans',
-    ctaText: 'Treat yourself',
-    ctaClass: 'bg-[#090D16] border border-white/25 text-white',
-    ctaTargetCategory: 'sweets-treats',
-    floatingPair: {
-      leftMain: '/products/amul-kool.png',
-      leftSub: '/products/tropicana-orange.png',
-      rightMain: '/products/dairy-milk.png',
-      rightSub: '/products/bourbon.png',
-    },
-  },
-  {
     id: 'pharmacy-247',
-    topHex: '#04443F',
-    headerBg: 'linear-gradient(155deg, #03332F 0%, #06574F 52%, #0B7A6E 100%)',
+    topHex: '#064E3B',
+    headerBg: 'linear-gradient(155deg, #043B2C 0%, #065F46 52%, #059669 100%)',
     layoutType: 'wave-relief',
     showcaseAssets: [
       '/products/dolo-650.png',
@@ -220,7 +198,7 @@ const HOME_ALL_SLIDES: CampaignBannerSlide[] = [
       '/products/electral-ors.png',
       '/products/vicks-vaporub.png',
     ],
-    glowHex: 'rgba(45, 212, 191, 0.28)',
+    glowHex: 'rgba(16, 185, 129, 0.28)',
     styleVariant: 'genuine',
     eyebrow: '24/7 SEAT CARE',
     badgeClass: 'bg-[#D9F94C] text-[#042F2E]',
@@ -231,6 +209,29 @@ const HOME_ALL_SLIDES: CampaignBannerSlide[] = [
     ctaText: 'Shop care',
     ctaClass: 'bg-[#D9F94C] text-[#042F2E]',
     ctaTargetCategory: 'medicines',
+  },
+  {
+    id: 'rose-berry-cravings',
+    topHex: '#4A1D12',
+    headerBg: 'linear-gradient(150deg, #3A150D 0%, #6D2919 54%, #8E3722 100%)',
+    hasChecks: true,
+    glowHex: 'rgba(251, 191, 36, 0.30)',
+    styleVariant: 'carnival',
+    eyebrow: 'SWEET BERTH CRAVINGS',
+    badgeClass: 'rotate-1 bg-[#FDE68A] text-[#3A150D]',
+    headlinePrimary: 'Chocolates',
+    headlineAccent: '& Bakery Treats',
+    accentColorClass: 'text-[#FEF08A]',
+    sub: 'Dairy Milk, Perk, Bourbon cookies & sweets',
+    ctaText: 'Treat yourself',
+    ctaClass: 'bg-[#090D16] border border-white/25 text-white',
+    ctaTargetCategory: 'sweets-treats',
+    floatingPair: {
+      leftMain: '/products/dairy-milk.png',
+      leftSub: '/products/perk.png',
+      rightMain: '/products/soan-papdi.png',
+      rightSub: '/products/bourbon.png',
+    },
   },
 ];
 
@@ -279,8 +280,8 @@ const CATEGORY_SLIDES_MAP: Record<string, CampaignBannerSlide[]> = {
   medicines: [
     {
       id: 'meds-genuine',
-      topHex: '#053A57',
-      headerBg: 'linear-gradient(155deg, #042E46 0%, #095C84 54%, #0E78A8 100%)',
+      topHex: '#064E3B',
+      headerBg: 'linear-gradient(155deg, #043B2C 0%, #065F46 54%, #059669 100%)',
       layoutType: 'wave-pharma',
       showcaseAssets: [
         '/products/dolo-650.png',
@@ -288,7 +289,7 @@ const CATEGORY_SLIDES_MAP: Record<string, CampaignBannerSlide[]> = {
         '/products/electral-ors.png',
         '/products/strepsils-orange.png',
       ],
-      glowHex: 'rgba(56, 189, 248, 0.28)',
+      glowHex: 'rgba(16, 185, 129, 0.30)',
       styleVariant: 'genuine',
       eyebrow: '100% GENUINE OTC PHARMACY',
       headlinePrimary: 'OTC Relief',
@@ -355,10 +356,10 @@ const CATEGORY_SLIDES_MAP: Record<string, CampaignBannerSlide[]> = {
   'sweets-treats': [
     {
       id: 'sweets-treat-drop',
-      topHex: '#5B1A33',
-      headerBg: 'linear-gradient(150deg, #4A1429 0%, #861F47 54%, #A82856 100%)',
+      topHex: '#4A1D12',
+      headerBg: 'linear-gradient(150deg, #3A150D 0%, #6D2919 54%, #8E3722 100%)',
       hasChecks: true,
-      glowHex: 'rgba(251, 113, 133, 0.34)',
+      glowHex: 'rgba(251, 191, 36, 0.30)',
       styleVariant: 'editorial',
       eyebrow: 'SWEET SEAT CRAVINGS',
       headlinePrimary: 'CHOCOLATES',
@@ -444,18 +445,10 @@ const TypingSearchField: React.FC<{
         onFocus={onFocus}
         onBlur={onBlur}
         onChange={(e) => onChange(e.target.value)}
-        placeholder={
-          isListening
-            ? voiceLiveText
-              ? `"${voiceLiveText}"`
-              : 'Listening... speak any item'
-            : voiceStatusNote || `Search "${typedText || 'Bisleri 1L'}"`
-        }
+        placeholder={voiceStatusNote || `Search "${typedText || 'Bisleri 1L'}"`}
         className={`w-full min-w-0 bg-transparent text-[13.5px] font-semibold focus:outline-none ${
           isClosedYellow
             ? 'text-[#1A1607] placeholder:text-[#6B571A]'
-            : isListening
-            ? 'text-[#0C831F] placeholder:text-[#0C831F]'
             : 'text-slate-900 placeholder:text-slate-500'
         }`}
       />
@@ -547,17 +540,17 @@ const ESSENTIALS_CATEGORY_THEMES: Record<
     ],
   },
   medicines: {
-    topHex: '#074C6B',
-    bgGradient: 'from-[#074C6B] via-[#09688D]',
-    pageLightBg: '#F2F9FD',
-    pageDarkBg: '#09151E',
-    tileLightBg: '#DCF0FA',
-    tileDarkBg: '#122738',
-    accentText: 'text-[#0284C7]',
+    topHex: '#064E3B',
+    bgGradient: 'from-[#064E3B] via-[#059669]',
+    pageLightBg: '#ECFDF5',
+    pageDarkBg: '#061B14',
+    tileLightBg: '#D1FAE5',
+    tileDarkBg: '#0B2E23',
+    accentText: 'text-[#059669]',
     badge: '24/7 OTC PHARMACY',
     titleLine1: 'OTC MEDICINES',
     titleLine2: '& TRAVEL RELIEF',
-    badgeColor: 'text-[#99F6E4]',
+    badgeColor: 'text-[#6EE7B7]',
     podiumImages: ['/products/dolo-650.png', '/products/electral-ors.png', '/products/vicks-vaporub.png'],
     subTiles: [
       { id: 'fever', label: 'Fever & Cold Relief', regex: 'dolo|paracetamol|vicks|strepsil|nasoclear', image: '/products/dolo-650.png', subImage: '/products/vicks-vaporub.png' },
@@ -720,6 +713,11 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
   const [catSlideIdx, setCatSlideIdx] = useState(0);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedSubTileId, setSelectedSubTileId] = useState<string | null>(null);
+  const [featuredCollection, setFeaturedCollection] = useState<{
+    categoryId: string;
+    title: string;
+    tile: SubTileItem;
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [homeFilter, setHomeFilter] = useState<'all' | 'under-30' | 'bestsellers' | 'cold-drinks' | 'snacks' | 'care'>('all');
@@ -747,6 +745,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
   const [cloudSttAvailable, setCloudSttAvailable] = useState(false);
 
   useEffect(() => {
+    if (shouldUseDirectSupabase()) return;
     fetch('/api/voice/capabilities')
       .then((r) => r.json())
       .then((j) => {
@@ -761,6 +760,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
   const selectCategoryClean = (catId: string) => {
     setSelectedCategory(catId);
     setSelectedSubTileId(null);
+    setFeaturedCollection(null);
     setCatSlideIdx(0);
     if (catId !== 'all') {
       onTrackBehavior?.('category_view', catId, { category_id: catId });
@@ -1311,24 +1311,14 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
     setVoiceMode('speech');
     onTrackBehavior?.('voice_mic_tap', 'voice_search_start');
 
-    // Inside Capacitor Android APK, launch native Google Voice Dialog (or fall back to Groq cloud audio)
+    // Inside Capacitor Android APK, launch native Google Voice Dialog directly without "Listening..." popup box
     if (isCapacitorNative()) {
-      setSearchOpen(true);
-      setVoicePhase('listening');
       nativeSpeechRecognition().then((nativeSpoken) => {
         if (nativeSpoken) {
           transitionAndAutoTypeVoice(nativeSpoken);
-        } else if (cloudSttAvailable) {
-          startCloudAudioRecording().then((ok) => {
-            if (!ok) {
-              stopVoiceSession(true);
-              setVoiceStatusNote('Tap the mic to speak again or type below.');
-              window.setTimeout(() => overlaySearchInputRef.current?.focus(), 60);
-            }
-          });
         } else {
           stopVoiceSession(true);
-          setVoiceStatusNote('Tap the mic to speak again or type below.');
+          setSearchOpen(true);
           window.setTimeout(() => overlaySearchInputRef.current?.focus(), 60);
         }
       });
@@ -1435,6 +1425,15 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
       return true;
     },
     40
+  );
+
+  useBackHandler(
+    Boolean(featuredCollection),
+    () => {
+      setFeaturedCollection(null);
+      return true;
+    },
+    38
   );
 
   useBackHandler(
@@ -1782,6 +1781,11 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
       3,
       (p) => ['sleep-comfort', 'medicines', 'hygiene-baby'].includes(p.category_id)
     );
+    const chocoBakeryTreats = takeByIds(
+      ['dairy-milk', 'perk', 'bourbon', 'soan-papdi', 'munch', 'good-day'],
+      6,
+      (p) => p.category_id === 'sweets-treats' || /dairy milk|perk|bourbon|soan|choco/i.test(p.name)
+    );
     const moreOnBoard = allEssentials.filter((p) => !usedIds.has(p.id));
 
     return {
@@ -1793,6 +1797,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
       crispyBites,
       travelEssentialsKit,
       overnightCarePicks,
+      chocoBakeryTreats,
       moreOnBoard,
     };
   }, [allEssentials, spotlights]);
@@ -1832,21 +1837,11 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
 
   const submitProductSuggestion = async (text: string) => {
     onTrackBehavior?.('product_request', text, { suggestion_text: text, category: selectedCategory });
-    try {
-      await apiFetch('/api/suggest-product', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_id: user.id,
-          user_email: user.email,
-          user_name: user.preferredName || user.fullName || null,
-          user_phone: user.phone || null,
-          mode: 'essentials',
-          suggestion_text: text,
-          train_number: journey.trainNumber || 'EXPRESS',
-        }),
-      });
-    } catch {}
+    await submitProductSuggestionDirect({
+      user,
+      suggestionText: text,
+      trainNumber: journey.trainNumber || 'EXPRESS',
+    });
   };
 
   const handleEssentialSuggest = async () => {
@@ -1901,9 +1896,9 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
           <img
             src={product.image_url}
             alt={product.name}
-            loading="lazy"
+            loading="eager"
             decoding="async"
-            className={`w-[82%] h-[82%] object-contain transition-transform duration-200 hover:scale-105 ${
+            className={`w-[82%] h-[82%] object-contain ${
               isDark
                 ? 'rounded-xl drop-shadow-[0_6px_12px_rgba(15,23,42,0.16)]'
                 : 'mix-blend-multiply'
@@ -2005,42 +2000,49 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
 
   const renderSuggestProductCard = (subtitleText: string) => (
     <div
-      className={`rounded-[24px] border p-4 space-y-3 ${
+      className={`rounded-2xl border px-3 py-3 space-y-2 ${
         isDark
-          ? 'bg-[#141821] border-white/[0.08] shadow-sm'
-          : 'bg-white border-slate-200/90 shadow-xs'
+          ? 'bg-[#141821] border-white/[0.08] shadow-xs'
+          : 'bg-white border-slate-200/85 shadow-2xs'
       }`}
     >
-      <div className="flex items-start gap-3">
-        <div className="w-9 h-9 rounded-xl bg-emerald-500/12 text-[#0C831F] border border-[#0C831F]/20 flex items-center justify-center shrink-0">
-          <ShoppingBag className="w-4 h-4" />
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-emerald-500/12 text-[#0C831F] flex items-center justify-center shrink-0">
+            <ShoppingBag className="w-3.5 h-3.5" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[12.5px] font-black tracking-tight leading-tight truncate">
+              Need something else?
+            </p>
+            <p className="text-[10.5px] font-medium text-slate-400 truncate">
+              {subtitleText}
+            </p>
+          </div>
         </div>
-        <div className="min-w-0">
-          <p className="text-[14.5px] font-black tracking-tight leading-tight">
-            Request a Product on Board
-          </p>
-          <p className="text-[11px] font-semibold text-slate-400 mt-0.5 leading-snug">
-            {subtitleText}
-          </p>
-        </div>
+        {footerSuggestSaved && (
+          <span className="shrink-0 px-2 py-0.5 rounded-full bg-emerald-500/15 text-[#0C831F] text-[10px] font-black">
+            Request sent ✓
+          </span>
+        )}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5">
         <input
           value={footerSuggestion}
           onChange={(e) => {
             setFooterSuggestion(e.target.value);
             setFooterSuggestSaved(false);
           }}
-          placeholder="Write item or brand you need onboard..."
-          className={`flex-1 h-11 rounded-xl border px-3.5 text-xs font-semibold focus:outline-none focus:border-[#0C831F] ${
+          placeholder="Item or brand..."
+          className={`flex-1 h-9 rounded-xl border px-3 text-xs font-semibold focus:outline-none focus:border-[#0C831F] ${
             isDark
               ? 'bg-[#0C0F14] border-white/15 text-white placeholder:text-slate-500'
-              : 'bg-slate-50/70 border-slate-200 text-slate-900 placeholder:text-slate-400'
+              : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400'
           }`}
         />
         <motion.button
-          whileTap={{ scale: 0.96, y: 1.5 }}
+          whileTap={{ scale: 0.96 }}
           type="button"
           disabled={!footerSuggestion.trim() || footerSuggestSending}
           onClick={async () => {
@@ -2052,14 +2054,12 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
             setFooterSuggestSaved(true);
             setFooterSuggestion('');
           }}
-          className="h-11 px-4 rounded-xl bg-[#0C831F] border border-[#075813] border-b-[4px] border-b-[#05450E] active:border-b-[1.5px] text-white font-black text-xs cursor-pointer disabled:opacity-50 shrink-0"
+          className="h-9 px-3.5 rounded-xl bg-[#0C831F] hover:bg-[#0A6E1A] text-white font-black text-[11.5px] cursor-pointer disabled:opacity-50 shrink-0"
         >
           {footerSuggestSending ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : footerSuggestSaved ? (
-            'Sent ✓'
           ) : (
-            'Request Item'
+            'Request'
           )}
         </motion.button>
       </div>
@@ -2207,20 +2207,23 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
               <div
                 key={`scenic-layer-${s.id}`}
                 style={{ background: s.headerBg }}
-                className={`absolute inset-0 rq-color-wash transition-opacity duration-1000 ease-in-out ${
-                  idx === activeBannerIdx ? 'opacity-100' : 'opacity-0'
+                className={`absolute inset-0 transition-opacity duration-700 ease-in-out ${
+                  idx === activeBannerIdx ? 'opacity-100' : 'opacity-0 pointer-events-none'
                 }`}
               >
                 {s.heroImage && (
                   <img
                     src={s.heroImage}
                     alt=""
+                    loading="eager"
                     decoding="async"
                     draggable={false}
                     className={`w-full h-full object-cover ${
                       s.layoutType === 'hero-left' ? 'object-right-bottom' : 'object-bottom'
                     } select-none ${
-                      idx === activeBannerIdx ? 'rq-hero-drift opacity-95' : 'opacity-80'
+                      idx === activeBannerIdx && activeTab === 'home' && !searchOpen && !featuredCollection
+                        ? 'rq-hero-drift opacity-95'
+                        : 'opacity-80'
                     }`}
                   />
                 )}
@@ -2309,28 +2312,35 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                     </svg>
                   </>
                 )}
-                {s.layoutType === 'wave-pharma' && (
-                  <>
-                    <div
-                      className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-0 w-80 h-32 rounded-full opacity-40 blur-2xl"
-                      style={{ background: 'radial-gradient(circle, rgba(56,189,248,0.55) 0%, transparent 70%)' }}
-                    />
-                    <svg
-                      viewBox="0 0 430 130"
-                      preserveAspectRatio="none"
-                      className="pointer-events-none absolute inset-x-0 bottom-0 w-full h-[96px] opacity-35"
-                    >
-                      <path
-                        d="M0 78 C 95 25, 190 108, 285 48 C 350 8, 395 45, 430 34 L 430 130 L 0 130 Z"
-                        fill="rgba(56,189,248,0.34)"
+                {s.layoutType === 'wave-pharma' && (() => {
+                  const isEmerald = s.id === 'meds-genuine';
+                  return (
+                    <>
+                      <div
+                        className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-0 w-80 h-32 rounded-full opacity-40 blur-2xl"
+                        style={{
+                          background: isEmerald
+                            ? 'radial-gradient(circle, rgba(16,185,129,0.55) 0%, transparent 70%)'
+                            : 'radial-gradient(circle, rgba(56,189,248,0.55) 0%, transparent 70%)',
+                        }}
                       />
-                      <path
-                        d="M0 96 C 120 62, 240 120, 430 70 L 430 130 L 0 130 Z"
-                        fill="rgba(255,255,255,0.18)"
-                      />
-                    </svg>
-                  </>
-                )}
+                      <svg
+                        viewBox="0 0 430 130"
+                        preserveAspectRatio="none"
+                        className="pointer-events-none absolute inset-x-0 bottom-0 w-full h-[96px] opacity-35"
+                      >
+                        <path
+                          d="M0 78 C 95 25, 190 108, 285 48 C 350 8, 395 45, 430 34 L 430 130 L 0 130 Z"
+                          fill={isEmerald ? 'rgba(16,185,129,0.34)' : 'rgba(56,189,248,0.34)'}
+                        />
+                        <path
+                          d="M0 96 C 120 62, 240 120, 430 70 L 430 130 L 0 130 Z"
+                          fill="rgba(255,255,255,0.18)"
+                        />
+                      </svg>
+                    </>
+                  );
+                })()}
                 {s.layoutType === 'cyber-tech' && (
                   <>
                     <div
@@ -2504,16 +2514,18 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                   </button>
                 ) : (
                   (() => {
-                    const grantedLabel =
-                      userLocation?.permission === 'granted' &&
-                      userLocation.label &&
-                      userLocation.label !== 'Express Seat Delivery'
-                        ? userLocation.label
-                        : user.lastLocation?.permission === 'granted' &&
-                          user.lastLocation?.label &&
-                          user.lastLocation.label !== 'Express Seat Delivery'
-                        ? user.lastLocation.label
-                        : null;
+                    const isUsableLocLabel = (lbl?: string | null) =>
+                      Boolean(
+                        lbl &&
+                          !/^(express seat delivery|location permission off|location unavailable|live location)$/i.test(
+                            lbl.trim()
+                          )
+                      );
+                    const detectedLabel = isUsableLocLabel(userLocation?.label)
+                      ? userLocation!.label
+                      : isUsableLocLabel(user.lastLocation?.label)
+                      ? user.lastLocation!.label
+                      : null;
                   return (
                       <button
                         type="button"
@@ -2527,10 +2539,10 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                         }}
                         className="w-full text-left cursor-pointer mt-0.5 group block"
                       >
-                        {grantedLabel ? (
+                        {detectedLabel ? (
                           <h1 className="text-[19.5px] font-extrabold tracking-tight text-white leading-tight flex items-center gap-1 max-w-full">
                             <MapPin className="w-3.5 h-3.5 text-emerald-300 shrink-0 stroke-[2.5]" />
-                            <span className="truncate">{grantedLabel}</span>
+                            <span className="truncate">{detectedLabel}</span>
                           </h1>
                         ) : userLocation === null ? (
                           <h1 className="text-[19.5px] font-extrabold tracking-tight text-white leading-tight flex items-center gap-1 max-w-full">
@@ -2544,7 +2556,11 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                           </h1>
                         )}
                         <div className="mt-0.5 flex items-center gap-1 text-[12px] font-semibold leading-tight text-white/90 group-hover:text-white max-w-full">
-                          <span className="truncate">Tap to add PNR &amp; Coach</span>
+                          <span className="truncate">
+                            {journey.trainNumber && journey.trainNumber !== 'EXPRESS'
+                              ? `#${journey.trainNumber} • ${journey.trainName}`
+                              : 'Add PNR & Coach'}
+                          </span>
                           <ChevronDown className="w-3.5 h-3.5 opacity-85 shrink-0" />
                         </div>
                       </button>
@@ -2643,60 +2659,6 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
             </div>
           </div>
 
-          {/* Pure Listen-First Google-Style Voice Sheet (Auto-transcribes & types into Search Bar) */}
-          <AnimatePresence>
-            {(voicePhase === 'listening' || voicePhase === 'transitioning') && !searchOpen && (
-              <motion.div
-                initial={{ opacity: 0, y: 18, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 12, scale: 0.96 }}
-                transition={{ duration: 0.2 }}
-                className="relative z-40 mx-3.5 mt-2 mb-1.5 rounded-[24px] bg-white text-[#0F172A] border border-slate-200/90 shadow-[0_18px_40px_rgba(15,23,42,0.22)] p-4"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="relative w-11 h-11 rounded-full bg-gradient-to-br from-[#0C831F] to-[#16A34A] flex items-center justify-center shrink-0 shadow-md">
-                      {voicePhase !== 'transitioning' && (
-                        <span className="absolute inset-0 rounded-full bg-[#22C55E]/35 animate-ping" />
-                      )}
-                      {voicePhase === 'transitioning' ? (
-                        <CheckCircle2 className="w-5 h-5 text-white relative z-10" />
-                      ) : (
-                        <Mic className="w-5 h-5 text-white relative z-10" />
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="flex items-center gap-1" aria-hidden="true">
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#4285F4] animate-bounce" style={{ animationDelay: '0ms' }} />
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#EA4335] animate-bounce" style={{ animationDelay: '100ms' }} />
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#FBBC05] animate-bounce" style={{ animationDelay: '200ms' }} />
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#34A853] animate-bounce" style={{ animationDelay: '300ms' }} />
-                        </span>
-                        <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-500 ml-1">
-                          {voicePhase === 'transitioning' ? 'Searching...' : 'Listening...'}
-                        </span>
-                      </div>
-                      <p className="text-[14px] font-black text-slate-900 truncate mt-0.5">
-                        {voiceLiveTranscript
-                          ? `"${voiceLiveTranscript}"`
-                          : voiceStatusNote || 'Speak now...'}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => stopVoiceSession(true)}
-                    className="shrink-0 w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
-                    aria-label="Close voice search"
-                  >
-                    <X className="w-4 h-4 text-slate-600" />
-                  </button>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
           {/* Full-Bleed Animated E-Commerce Hero Carousel (Runs Across Both Home & Categories!) */}
           {!searchQuery && !isCutoffLocked && (
             <div
@@ -2741,7 +2703,12 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                 }}
               >
                 {bannerSlides.map((s, slidePosition) => {
-                  const isCurrentSlide = slidePosition === activeBannerIdx;
+                  const isCurrentSlide =
+                    slidePosition === activeBannerIdx &&
+                    activeTab === 'home' &&
+                    !isCheckoutOpen &&
+                    !searchOpen &&
+                    !featuredCollection;
                   const layout = s.layoutType || 'centered';
 
                   if (layout === 'carnival-grand') {
@@ -3219,7 +3186,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                                 ease: 'easeInOut',
                                 delay: 0.3,
                               }}
-                              loading="lazy"
+                              loading="eager"
                               decoding="async"
                               src={s.floatingPair.leftSub}
                               alt=""
@@ -3257,7 +3224,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                                 ease: 'easeInOut',
                                 delay: 0.5,
                               }}
-                              loading="lazy"
+                              loading="eager"
                               decoding="async"
                               src={s.floatingPair.rightSub}
                               alt=""
@@ -3488,28 +3455,28 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                         }`}
                       >
                         <div className={`w-full h-full flex items-center justify-center overflow-hidden ${isDark ? 'rounded-md bg-white/95 p-0.5' : ''}`}>
-                          <img loading="lazy" decoding="async"
+                          <img loading="eager" decoding="async"
                             src="/products/lays-magic-masala.png"
                             alt=""
                             className="max-w-full max-h-full object-contain"
                           />
                         </div>
                         <div className={`w-full h-full flex items-center justify-center overflow-hidden ${isDark ? 'rounded-md bg-white/95 p-0.5' : ''}`}>
-                          <img loading="lazy" decoding="async"
+                          <img loading="eager" decoding="async"
                             src="/products/dairy-milk.png"
                             alt=""
                             className="max-w-full max-h-full object-contain"
                           />
                         </div>
                         <div className={`w-full h-full flex items-center justify-center overflow-hidden ${isDark ? 'rounded-md bg-white/95 p-0.5' : ''}`}>
-                          <img loading="lazy" decoding="async"
+                          <img loading="eager" decoding="async"
                             src="/products/maggi-cuppa.png"
                             alt=""
                             className="max-w-full max-h-full object-contain"
                           />
                         </div>
                         <div className={`w-full h-full flex items-center justify-center overflow-hidden ${isDark ? 'rounded-md bg-white/95 p-0.5' : ''}`}>
-                          <img loading="lazy" decoding="async"
+                          <img loading="eager" decoding="async"
                             src="/products/dolo-650.png"
                             alt=""
                             className="max-w-full max-h-full object-contain"
@@ -3536,7 +3503,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                       const catTintLight: Record<string, string> = {
                         'water-drinks': 'bg-[#EBF6FD]',
                         snacks: 'bg-[#FEF3E6]',
-                        medicines: 'bg-[#E7F8F5]',
+                        medicines: 'bg-[#ECFDF5]',
                         electronics: 'bg-[#EEF2F6]',
                         'hygiene-baby': 'bg-[#FCEEF4]',
                         'sweets-treats': 'bg-[#FDF1F5]',
@@ -3545,7 +3512,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                       const catTintDark: Record<string, string> = {
                         'water-drinks': 'bg-gradient-to-b from-[#16364D] to-[#111C28]',
                         snacks: 'bg-gradient-to-b from-[#3E2412] to-[#1C1616]',
-                        medicines: 'bg-gradient-to-b from-[#133834] to-[#111B20]',
+                        medicines: 'bg-gradient-to-b from-[#0A2E23] to-[#081A14]',
                         electronics: 'bg-gradient-to-b from-[#273042] to-[#171C26]',
                         'hygiene-baby': 'bg-gradient-to-b from-[#3E1C2D] to-[#1A1620]',
                         'sweets-treats': 'bg-gradient-to-b from-[#3B1726] to-[#191117]',
@@ -3577,7 +3544,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                             {isDark && (
                               <span className="pointer-events-none absolute inset-2 rounded-full bg-white/12 blur-[4px]" />
                             )}
-                            <img loading="lazy" decoding="async"
+                            <img loading="eager" decoding="async"
                               src={cat.image}
                               alt={cat.name}
                               className="relative z-10 max-w-[84%] max-h-[84%] object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.22)]"
@@ -3883,7 +3850,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                                   </div>
                                   <div className="mt-2 h-[66px] w-[78px] flex items-center justify-center">
                                     <img
-                                      loading="lazy"
+                                      loading="eager"
                                       decoding="async"
                                       src={product.image_url}
                                       alt={product.name}
@@ -3982,14 +3949,14 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                     </div>
                     <div className="flex items-end -space-x-3 shrink-0 pr-1 pt-1">
                       <img
-                        loading="lazy"
+                        loading="eager"
                         decoding="async"
                         src="/products/lays-magic-masala.png"
                         alt="Chips"
                         className="w-14 h-16 object-contain drop-shadow-md -rotate-6"
                       />
                       <img
-                        loading="lazy"
+                        loading="eager"
                         decoding="async"
                         src="/products/kurkure-masala-munch.png"
                         alt="Kurkure"
@@ -4084,7 +4051,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                                   isDark ? 'bg-white/95' : 'bg-[#FEF7ED]'
                                 }`}
                               >
-                                <img loading="lazy" decoding="async"
+                                <img loading="eager" decoding="async"
                                   src={item.image_url}
                                   alt={item.name}
                                   className={`h-full w-full object-contain ${
@@ -4217,7 +4184,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                               >
                                 <div className={`relative h-[82px] rounded-xl flex items-center justify-center p-1.5 ${isDark ? 'bg-white/95' : 'bg-[#F4FAFF]'}`}>
                                   <img
-                                    loading="lazy"
+                                    loading="eager"
                                     decoding="async"
                                     src={item.image_url}
                                     alt={item.name}
@@ -4295,7 +4262,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                             {spotlightList.slice(0, 2).map((sp) => (
                               <img
                                 key={`top-${sp.id}`}
-                                loading="lazy"
+                                loading="eager"
                                 decoding="async"
                                 src={sp.image_url}
                                 alt=""
@@ -4323,7 +4290,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                               >
                                 <div className="relative aspect-square rounded-2xl bg-white p-2 flex items-center justify-center shadow-xs">
                                   <img
-                                    loading="lazy"
+                                    loading="eager"
                                     decoding="async"
                                     src={item.image_url}
                                     alt={item.name}
@@ -4456,6 +4423,50 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                   </div>
                 )}
 
+                {/* Chocolates & Bakery Treats (Lower Showcase Section) */}
+                {homeShowcaseData.chocoBakeryTreats.length > 0 && (
+                  <div className="px-3.5">
+                    <div
+                      className={`rounded-[22px] border p-3.5 ${
+                        isDark
+                          ? 'bg-gradient-to-b from-[#2A1510] to-[#170C09] border-amber-400/20'
+                          : 'bg-gradient-to-b from-[#FFF6F0] via-[#FFECE0] to-[#FDE2D4] border-[#E8B8A2]/75'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-3 px-0.5">
+                        <div>
+                          <h2
+                            className={`text-[15.5px] font-black tracking-tight ${
+                              isDark ? 'text-amber-100' : 'text-[#4A1D12]'
+                            }`}
+                          >
+                            Chocolates &amp; Bakery Treats
+                          </h2>
+                          <p
+                            className={`text-[11px] font-semibold ${
+                              isDark ? 'text-amber-200/70' : 'text-[#8E3722]'
+                            }`}
+                          >
+                            Dairy Milk, Perk, Bourbon cookies &amp; sweets
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCategory('sweets-treats')}
+                          className={`text-xs font-extrabold cursor-pointer ${
+                            isDark ? 'text-amber-300' : 'text-[#7C2D12]'
+                          }`}
+                        >
+                          See all →
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-x-2.5 gap-y-4">
+                        {homeShowcaseData.chocoBakeryTreats.map(renderEssentialCard)}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* 6. All Remaining Distinct Travel Essentials */}
                 <div className="px-3.5">
                   {homeShowcaseData.moreOnBoard.length > 0 && (
@@ -4508,15 +4519,6 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                             ? 'Featured Berth Comfort'
                             : 'Featured Picks'}
                         </span>
-                        {selectedSubTileId && (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedSubTileId(null)}
-                            className={`text-[11px] font-black cursor-pointer ${activeCategoryTheme.accentText}`}
-                          >
-                            Clear filter →
-                          </button>
-                        )}
                       </div>
                       <div className="grid grid-cols-3 gap-2">
                         {activeCategoryTheme.subTiles.slice(0, 3).map((feat) => {
@@ -4543,11 +4545,11 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                             },
                             medicines: {
                               surface: isDark
-                                ? 'bg-gradient-to-b from-[#0B2D2A] to-[#071B1A]'
-                                : 'bg-gradient-to-b from-[#FFFFFF] via-[#F2FDFB] to-[#E0F7F4]',
-                              border: active ? 'border-[#0C831F] ring-2 ring-[#0C831F]/35' : 'border-[#2563EB]/85',
-                              tabBg: 'bg-[#0F524A] text-white',
-                              titleColor: isDark ? 'text-emerald-50' : 'text-[#0F172A]',
+                                ? 'bg-gradient-to-b from-[#082E23] to-[#051B14]'
+                                : 'bg-gradient-to-b from-[#FFFFFF] via-[#ECFDF5] to-[#D1FAE5]',
+                              border: active ? 'border-[#0C831F] ring-2 ring-[#0C831F]/35' : 'border-[#059669]/85',
+                              tabBg: 'bg-[#065F46] text-white',
+                              titleColor: isDark ? 'text-emerald-50' : 'text-[#064E3B]',
                             },
                             'hygiene-baby': {
                               surface: isDark
@@ -4567,11 +4569,11 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                             },
                             'sweets-treats': {
                               surface: isDark
-                                ? 'bg-gradient-to-b from-[#3A1424] to-[#210B14]'
-                                : 'bg-gradient-to-b from-[#FFFFFF] via-[#FFF4F6] to-[#FCE4EA]',
-                              border: active ? 'border-[#0C831F] ring-2 ring-[#0C831F]/35' : 'border-[#E11D48]/80',
-                              tabBg: 'bg-[#9F1239] text-white',
-                              titleColor: isDark ? 'text-rose-50' : 'text-[#4C0519]',
+                                ? 'bg-gradient-to-b from-[#33140D] to-[#1D0B07]'
+                                : 'bg-gradient-to-b from-[#FFFFFF] via-[#FFF6F0] to-[#FDE2D4]',
+                              border: active ? 'border-[#0C831F] ring-2 ring-[#0C831F]/35' : 'border-[#B45309]/75',
+                              tabBg: 'bg-[#7C2D12] text-white',
+                              titleColor: isDark ? 'text-amber-50' : 'text-[#4A1D12]',
                             },
                             'sleep-comfort': {
                               surface: isDark
@@ -4589,7 +4591,11 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                               key={`feat-${feat.id}`}
                               type="button"
                               onClick={() => {
-                                setSelectedSubTileId((prev) => (prev === feat.id ? null : feat.id));
+                                setFeaturedCollection({
+                                  categoryId: selectedCategory,
+                                  title: feat.label,
+                                  tile: feat,
+                                });
                                 onTrackBehavior?.('subtile_click', feat.label, {
                                   category_id: selectedCategory,
                                   subtile_id: feat.id,
@@ -4610,7 +4616,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                               <div className="relative w-full h-[74px] flex items-end justify-center overflow-hidden">
                                 {feat.subImage && (
                                   <img
-                                    loading="lazy"
+                                    loading="eager"
                                     decoding="async"
                                     src={feat.subImage}
                                     alt=""
@@ -4618,7 +4624,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                                   />
                                 )}
                                 <img
-                                  loading="lazy"
+                                  loading="eager"
                                   decoding="async"
                                   src={feat.image}
                                   alt={feat.label}
@@ -4636,27 +4642,25 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                       <h2 className="text-[16px] font-black tracking-tight">
                         Shop by category
                       </h2>
-                      {selectedSubTileId && (
-                        <button
-                          type="button"
-                          onClick={() => setSelectedSubTileId(null)}
-                          className={`text-[11px] font-black cursor-pointer ${activeCategoryTheme.accentText}`}
-                        >
-                          Show all →
-                        </button>
-                      )}
                     </div>
 
                     <div className="grid grid-cols-4 gap-2">
                       {activeCategoryTheme.subTiles.map((tile) => {
-                        const isTileActive = selectedSubTileId === tile.id;
                   return (
                           <button
                             key={tile.id}
                             type="button"
-                            onClick={() =>
-                              setSelectedSubTileId((prev) => (prev === tile.id ? null : tile.id))
-                            }
+                            onClick={() => {
+                              setFeaturedCollection({
+                                categoryId: selectedCategory,
+                                title: tile.label,
+                                tile,
+                              });
+                              onTrackBehavior?.('subtile_click', tile.label, {
+                                category_id: selectedCategory,
+                                subtile_id: tile.id,
+                              });
+                            }}
                             className="flex flex-col items-center text-center cursor-pointer active:scale-95 transition-transform"
                           >
                             <div
@@ -4666,15 +4670,13 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                                   : activeCategoryTheme.tileLightBg,
                               }}
                               className={`w-full aspect-square rounded-2xl p-2 flex items-center justify-center overflow-hidden transition-all border ${
-                                isTileActive
-                                  ? 'border-2 border-[#0C831F] ring-2 ring-[#0C831F]/20 shadow-md'
-                                  : isDark
+                                isDark
                                   ? 'border-white/10'
                                   : 'border-black/5 shadow-2xs'
                               }`}
                             >
                               <img
-                                loading="lazy"
+                                loading="eager"
                                 decoding="async"
                                 src={tile.image}
                                 alt={tile.label}
@@ -4683,9 +4685,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                             </div>
                             <span
                               className={`mt-1.5 text-[10px] leading-tight line-clamp-2 ${
-                                isTileActive
-                                  ? `font-black ${activeCategoryTheme.accentText}`
-                                  : isDark
+                                isDark
                                   ? 'font-bold text-slate-200'
                                   : 'font-bold text-slate-800'
                               }`}
@@ -4794,7 +4794,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                       }`}
                     >
                       <span className="w-6 h-6 rounded-full bg-slate-100 flex items-center justify-center p-1 overflow-hidden">
-                        <img loading="lazy" decoding="async" src={cat.image} alt="" className="w-full h-full object-contain" />
+                        <img loading="eager" decoding="async" src={cat.image} alt="" className="w-full h-full object-contain" />
                       </span>
                       <span>{cat.name}</span>
                     </button>
@@ -5205,7 +5205,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                       style={{ zIndex: idx + 1 }}
                       className="w-7 h-7 rounded-full bg-white ring-2 ring-[#0C831F] overflow-hidden flex items-center justify-center p-0.5 shadow-2xs"
                     >
-                      <img loading="lazy" decoding="async"
+                      <img loading="eager" decoding="async"
                         src={ci.product.image_url}
                         alt={ci.product.name}
                         className="w-full h-full object-contain rounded-full"
@@ -5497,13 +5497,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
                       setSearchQuery(e.target.value);
                       if (e.target.value) setVoiceStatusNote(null);
                     }}
-                    placeholder={
-                      isListening
-                        ? voiceLiveTranscript
-                          ? `"${voiceLiveTranscript}"`
-                          : 'Listening... speak any item'
-                        : voiceStatusNote || 'Search Bisleri, Dolo 650, chips...'
-                    }
+                    placeholder={voiceStatusNote || 'Search Bisleri, Dolo 650, chips...'}
                     className={`w-full min-w-0 bg-transparent text-[13.5px] font-semibold focus:outline-none ${
                       isDark && !isListening
                         ? 'text-white placeholder:text-slate-400'
@@ -5541,65 +5535,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
               </div>
 
               <div className="flex-1 overflow-y-auto px-3.5 pt-3.5 pb-28 space-y-5">
-                {(voicePhase === 'listening' || voicePhase === 'transitioning') ? (
-                  <div className="rounded-[24px] bg-white text-[#0F172A] border border-slate-200/90 shadow-[0_14px_34px_rgba(15,23,42,0.12)] p-5 mt-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3.5 min-w-0">
-                        <div className="relative w-12 h-12 rounded-full bg-gradient-to-br from-[#0C831F] to-[#16A34A] flex items-center justify-center shrink-0 shadow-md">
-                          {voicePhase !== 'transitioning' && (
-                            <span className="absolute inset-0 rounded-full bg-[#22C55E]/35 animate-ping" />
-                          )}
-                          {voicePhase === 'transitioning' ? (
-                            <CheckCircle2 className="w-5 h-5 text-white relative z-10" />
-                          ) : (
-                            <Mic className="w-5 h-5 text-white relative z-10" />
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="flex items-center gap-1" aria-hidden="true">
-                              <span className="w-1.5 h-1.5 rounded-full bg-[#4285F4] animate-bounce" style={{ animationDelay: '0ms' }} />
-                              <span className="w-1.5 h-1.5 rounded-full bg-[#EA4335] animate-bounce" style={{ animationDelay: '100ms' }} />
-                              <span className="w-1.5 h-1.5 rounded-full bg-[#FBBC05] animate-bounce" style={{ animationDelay: '200ms' }} />
-                              <span className="w-1.5 h-1.5 rounded-full bg-[#34A853] animate-bounce" style={{ animationDelay: '300ms' }} />
-                            </span>
-                            <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-500 ml-1">
-                              {voicePhase === 'transitioning'
-                                ? 'Searching...'
-                                : voiceMode === 'transcribing'
-                                ? 'Converting audio...'
-                                : 'Listening...'}
-                            </span>
-                          </div>
-                          <p className="text-[15px] font-black text-slate-900 truncate mt-0.5">
-                            {voiceLiveTranscript
-                              ? `"${voiceLiveTranscript}"`
-                              : voiceStatusNote || 'Speak now...'}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {voiceMode === 'cloud-audio' && voicePhase === 'listening' && (
-                          <button
-                            type="button"
-                            onClick={finishCloudRecordingNow}
-                            className="px-3 h-8 rounded-full bg-[#0C831F] text-white text-[11px] font-black cursor-pointer"
-                          >
-                            Search
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => stopVoiceSession(true)}
-                          className="shrink-0 w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
-                          aria-label="Stop listening"
-                        >
-                          <X className="w-4 h-4 text-slate-600" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ) : !searchQuery.trim() ? (
+                {!searchQuery.trim() ? (
                   <>
                     {voiceStatusNote && (
                       <div
@@ -5760,6 +5696,69 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
             </div>
           </motion.div>
         )}
+      </AnimatePresence>
+
+      {/* Dedicated Featured Sub-Collection View (Opens when tapping any Featured card or Shop-by-category tile) */}
+      <AnimatePresence>
+        {featuredCollection && (() => {
+          const catTheme = ESSENTIALS_CATEGORY_THEMES[featuredCollection.categoryId] || ESSENTIALS_CATEGORY_THEMES.all;
+          const tileRegex = new RegExp(featuredCollection.tile.regex, 'i');
+          const matchedItems = allEssentials.filter((p) => {
+            if (p.category_id !== featuredCollection.categoryId) return false;
+            const hay = `${p.name} ${p.brand} ${p.unit} ${p.description}`.toLowerCase();
+            return tileRegex.test(hay);
+          });
+          const displayItems =
+            matchedItems.length > 0
+              ? matchedItems
+              : allEssentials.filter((p) => p.category_id === featuredCollection.categoryId);
+          return (
+            <motion.div
+              initial={{ opacity: 0, x: 24 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 24 }}
+              transition={{ duration: 0.2 }}
+              className="fixed inset-0 z-40 flex justify-center"
+              style={{
+                backgroundColor: isDark ? catTheme.pageDarkBg : catTheme.pageLightBg,
+              }}
+            >
+              <div className="w-full max-w-[430px] h-dvh flex flex-col overflow-hidden">
+                <div
+                  className={`shrink-0 bg-gradient-to-br ${catTheme.bgGradient} text-white px-3.5 pt-safe-4 pb-3.5 flex items-center gap-3 shadow-md`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setFeaturedCollection(null)}
+                    aria-label="Back to category"
+                    className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer active:scale-95 transition-transform shrink-0"
+                  >
+                    <ArrowLeft className="w-5 h-5 text-white" />
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <p className={`text-[9.5px] font-black uppercase tracking-wider ${catTheme.badgeColor}`}>
+                      {catTheme.badge}
+                    </p>
+                    <h2 className="text-[17px] font-black tracking-tight leading-tight truncate">
+                      {featuredCollection.title}
+                    </h2>
+                  </div>
+                  <span className="shrink-0 px-2.5 py-1 rounded-full bg-black/25 text-white/95 text-[11px] font-bold">
+                    {displayItems.length} items
+                  </span>
+                </div>
+
+                <div className="flex-1 overflow-y-auto px-3.5 pt-4 pb-28 space-y-5">
+                  <div className="grid grid-cols-3 gap-x-2.5 gap-y-5">
+                    {displayItems.map(renderEssentialCard)}
+                  </div>
+                  {renderSuggestProductCard(`Need another item in ${featuredCollection.title}?`)}
+                  {renderAppBrandFooter(true)}
+                </div>
+              </div>
+            </motion.div>
+          );
+        })()}
       </AnimatePresence>
 
       {/* Seat Edit Modal */}

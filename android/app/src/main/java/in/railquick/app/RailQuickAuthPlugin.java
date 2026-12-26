@@ -1,12 +1,21 @@
 package in.railquick.app;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.CancellationSignal;
 import android.speech.RecognizerIntent;
 import androidx.activity.result.ActivityResult;
 import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
 import com.getcapacitor.annotation.ActivityCallback;
 import androidx.core.content.ContextCompat;
 import androidx.credentials.Credential;
@@ -574,5 +583,83 @@ public class RailQuickAuthPlugin extends Plugin {
         }
         res.put("success", false);
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void getNativeRailwayConfig(PluginCall call) {
+        JSObject res = new JSObject();
+        String key = "";
+        try {
+            key = BuildConfig.RAILKIT_API_KEY != null ? BuildConfig.RAILKIT_API_KEY.trim() : "";
+        } catch (Throwable ignored) {}
+        res.put("configured", !key.isEmpty());
+        res.put("key", key);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void showLocalNotification(PluginCall call) {
+        String title = call.getString("title", "RailQuick Update");
+        String body = call.getString("body", "");
+        int notifId = call.getInt("id", (int) (System.currentTimeMillis() % 100000));
+        Activity activity = getActivity();
+        Context ctx = activity != null ? activity.getApplicationContext() : getContext();
+        if (ctx == null || body == null || body.trim().isEmpty()) {
+            call.resolve();
+            return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    if (activity != null && !activity.isFinishing()) {
+                        ActivityCompat.requestPermissions(
+                                activity,
+                                new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                                1042
+                        );
+                    }
+                    call.resolve();
+                    return;
+                }
+            }
+            String channelId = "railquick_updates";
+            NotificationManager nm =
+                    (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) {
+                call.resolve();
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                        channelId,
+                        "RailQuick Updates",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                ch.setDescription("Live order updates, seat delivery alerts, and RailQuick announcements");
+                nm.createNotificationChannel(ch);
+            }
+            Intent tapIntent = new Intent(ctx, MainActivity.class);
+            tapIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent pi = PendingIntent.getActivity(
+                    ctx,
+                    notifId,
+                    tapIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+            int smallIcon = ctx.getApplicationInfo().icon != 0
+                    ? ctx.getApplicationInfo().icon
+                    : android.R.drawable.ic_dialog_info;
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, channelId)
+                    .setSmallIcon(smallIcon)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi);
+            nm.notify(notifId, builder.build());
+        } catch (Exception ignored) {}
+        call.resolve();
     }
 }

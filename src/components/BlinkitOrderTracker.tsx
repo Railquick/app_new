@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import type { AppTheme, JourneyContext, OrderRecord, ProductItem } from '../types';
 import { shareContentNative } from '../lib/supabase';
-import { apiFetch } from '../lib/api';
+import { updateOrderStatusClient } from '../lib/ordersClient';
 
 interface BlinkitOrderTrackerProps {
   theme: AppTheme;
@@ -312,12 +312,7 @@ export const BlinkitOrderTracker: React.FC<BlinkitOrderTrackerProps> = ({
     setMarkingDelivered(true);
     try {
       const targetId = order.id || order.order_code;
-      const res = await apiFetch(`/api/orders/${encodeURIComponent(targetId)}/status`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'delivered' }),
-      });
-      const json = await res.json();
+      const json = await updateOrderStatusClient({ orderIdOrCode: targetId, status: 'delivered' });
       if (json.success && onOrderUpdated) {
         onOrderUpdated({ ...order, ...(json.order || {}), status: 'delivered' });
       } else if (onOrderUpdated) {
@@ -335,12 +330,7 @@ export const BlinkitOrderTracker: React.FC<BlinkitOrderTrackerProps> = ({
     setCancellingOrder(true);
     try {
       const targetId = order.id || order.order_code;
-      const res = await apiFetch(`/api/orders/${encodeURIComponent(targetId)}/status`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'cancelled' }),
-      });
-      const json = await res.json();
+      const json = await updateOrderStatusClient({ orderIdOrCode: targetId, status: 'cancelled' });
       if (json.success && onOrderUpdated) {
         onOrderUpdated({ ...order, ...(json.order || {}), status: 'cancelled' });
       } else if (onOrderUpdated) {
