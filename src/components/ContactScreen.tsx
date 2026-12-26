@@ -96,10 +96,10 @@ export const ContactScreen: React.FC<ContactScreenProps> = ({
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 14 }}
       transition={{ duration: 0.24 }}
-      className="min-h-dvh w-full bg-[#F5F7F9] text-slate-900 flex flex-col pb-12"
+      className="min-h-dvh w-full bg-[#F5F7F9] text-slate-900 flex flex-col pb-safe-6"
     >
       {/* Clean Sticky Header */}
-      <div className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200/70 px-4 py-3.5 flex items-center gap-3">
+      <div className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200/70 px-4 pt-safe-3.5 pb-3.5 flex items-center gap-3">
         <button
           onClick={onBack}
           className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer shrink-0 active:scale-95 transition-transform"

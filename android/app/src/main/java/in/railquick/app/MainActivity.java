@@ -50,8 +50,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(RailQuickAuthPlugin.class);
         super.onCreate(savedInstanceState);
 
-        // Clean system bar boundaries so notch/status bar/nav bar NEVER overlap app headers on any screen size
-        WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
+        // Edge-to-edge layout paired with Capacitor SystemBars CSS insets so every screen size keeps clean status bar & notch clearance
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         updateSystemBars("#FFFFFF", "#FFFFFF", true, true);
         ViewCompat.requestApplyInsets(getWindow().getDecorView());
 
@@ -60,7 +60,7 @@ public class MainActivity extends BridgeActivity {
             settings.setSupportZoom(false);
             settings.setBuiltInZoomControls(false);
             settings.setDisplayZoomControls(false);
-            settings.setTextZoom(98);
+            settings.setTextZoom(100);
             settings.setUseWideViewPort(true);
             settings.setLoadWithOverviewMode(true);
         }
@@ -139,7 +139,10 @@ public class MainActivity extends BridgeActivity {
     private void handleAuthIntent(Intent intent) {
         if (intent == null || intent.getData() == null) return;
         String url = intent.getDataString();
-        if (url != null && url.startsWith("in.railquick.app://")) {
+        if (url != null && (url.startsWith("in.railquick.app://")
+                || url.contains("code=")
+                || url.contains("access_token=")
+                || url.contains("error="))) {
             lastDeliveredAuthAt = System.currentTimeMillis();
             dispatchOAuthCallbackToJs(url);
         }

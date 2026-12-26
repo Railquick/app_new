@@ -369,7 +369,7 @@ export const BlinkitOrderTracker: React.FC<BlinkitOrderTrackerProps> = ({
 
   return (
     <div
-      className={`min-h-dvh w-full max-w-[430px] mx-auto overflow-x-clip flex flex-col justify-between ${
+      className={`min-h-dvh w-full max-w-[440px] sm:max-w-[430px] mx-auto overflow-x-clip flex flex-col justify-between ${
         isDark ? 'bg-[#0C0F14] text-white' : 'bg-[#F3F5F7] text-[#0F172A]'
       }`}
     >
@@ -380,7 +380,7 @@ export const BlinkitOrderTracker: React.FC<BlinkitOrderTrackerProps> = ({
             isCancelled
               ? 'bg-[#B91C1C]'
               : 'bg-[#0C831F]'
-          } text-white px-4 pt-3.5 pb-5 rounded-b-[24px] shadow-sm`}
+          } text-white px-4 pt-safe-3.5 pb-5 rounded-b-[24px] shadow-sm`}
         >
           <div className="flex items-center justify-between">
             <button
@@ -1143,7 +1143,7 @@ export const BlinkitOrderTracker: React.FC<BlinkitOrderTrackerProps> = ({
 
       {/* Bottom Tactile Bistro CTA */}
       <div
-        className={`sticky bottom-0 px-4 py-3.5 border-t ${
+        className={`sticky bottom-0 px-4 pt-3.5 pb-safe-3.5 border-t ${
           isDark ? 'bg-[#0C0F14]/95 border-white/10' : 'bg-white/95 border-slate-200'
         } backdrop-blur shadow-[0_-8px_24px_rgba(0,0,0,0.08)]`}
       >

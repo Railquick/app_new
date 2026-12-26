@@ -23,9 +23,11 @@
 ## 1. Core Capabilities & Passenger Flows
 
 - **One-Tap Onboarding & Auth (`LoginScreen.tsx`, `OnboardingScreen.tsx`)**
-  - Google Sign-In via Supabase Auth (PKCE flow on web + native Android Google Credential Manager / `RailQuickAuth` plugin on APK).
+  - Google Sign-In via Supabase Auth (PKCE flow on web + native Android Google Credential Manager / Chrome Custom Tabs returning directly via `in.railquick.app://auth-callback`).
   - Waitlisted passenger brand hero (`1,30,000+ Waitlisted Customers`) with branded headline (`"Need Emergency? RailQuick-it"`).
-  - One-time passenger onboarding capturing preferred display name (`"What should we call you?"`) and validated 10-digit Indian mobile number (`+91 [6-9]XXXXXXXXX`), stored cleanly in Supabase (`profiles` + Auth metadata) so returning users skip onboarding automatically.
+  - Native-phone responsive two-step onboarding capturing preferred display name (`"What should we call you?"`) and validated 10-digit Indian mobile number (`+91 [6-9]XXXXXXXXX`), stored cleanly in Supabase (`profiles` + Auth metadata) so returning users skip onboarding automatically.
+- **Safe-Area & Responsive Mobile Layout (`capacitor.config.ts`, `MainActivity.java`, `src/index.css`)**
+  - Capacitor `SystemBars` configured with `insetsHandling: 'css'` + `initialViewportFitValueHint: 'cover'` paired with global `--rq-safe-t` / `--rq-safe-b` utilities (`.pt-safe-*`, `.pb-safe-*`, `.bottom-safe-2.5`, `.top-safe-4`) so top headers, floating carts, and bottom sheets clear Android status bars, camera cutouts, and gesture navigation bars across phone screen sizes.
 - **Location-First Home Experience (`StoreHomeScreen.tsx`)**
   - Instant browser/native GPS + IP reverse-geocoding showing the user's live address right below `RailQuick in` with an inline `Tap to add PNR & coach` trigger.
   - Sliding theme-adaptive campaign hero banners, interactive Quick Filter pills (`All`, `Top Picks`, `Sleep`, `Bestsellers`, `Under ₹99`), category-specific theme strips, **zero duplicate product cards** across shelves (`homeShowcaseData` exclusion engine), and smooth `ADD` -> `- 1 +` steppers without viewport scroll jumps.

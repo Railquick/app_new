@@ -1340,18 +1340,50 @@ export function App() {
   };
 
   // Show Maintenance screen only in non-native production web builds (never block local DEV).
+  // If Chrome Custom Tabs on Android ever falls back to the Site URL with OAuth tokens, bounce directly back into the RailQuick APK.
   if (import.meta.env.PROD && !isCapacitorNative()) {
+    const hasOAuthReturn =
+      typeof window !== 'undefined' &&
+      (window.location.search.includes('code=') ||
+        window.location.hash.includes('access_token=') ||
+        window.location.search.includes('error='));
+    const isAndroidUa =
+      typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+    if (hasOAuthReturn && isAndroidUa) {
+      const deepLinkUrl = `in.railquick.app://auth-callback${window.location.search || ''}${window.location.hash || ''}`;
+      return (
+        <div className="min-h-dvh w-full bg-[#080A0E] text-white flex items-center justify-center p-5">
+          <div className="w-full max-w-sm rounded-[28px] bg-[#11151D] border border-white/10 p-6 text-center shadow-2xl space-y-4">
+            <img
+              src="/assets/railquick-logo.png"
+              alt="RailQuick"
+              className="w-12 h-12 rounded-2xl mx-auto object-contain"
+            />
+            <h1 className="text-xl font-black tracking-tight">Returning to RailQuick...</h1>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Tap below if the RailQuick app doesn&apos;t reopen automatically after Google Sign-In.
+            </p>
+            <a
+              href={deepLinkUrl}
+              className="w-full h-12 rounded-2xl bg-[#0C831F] hover:bg-[#0A6E1A] text-white font-black text-sm flex items-center justify-center shadow-lg"
+            >
+              Open RailQuick App
+            </a>
+          </div>
+        </div>
+      );
+    }
     return <MaintenanceScreen />;
   }
 
   return (
     <AppErrorBoundary>
       <div className="min-h-dvh w-full bg-[#080A0E] flex justify-center overflow-x-clip">
-        <div className="w-full max-w-[430px] min-h-dvh relative shadow-[0_0_60px_rgba(0,0,0,0.65)] overflow-x-clip bg-white">
+        <div className="w-full max-w-[440px] sm:max-w-[430px] min-h-dvh relative shadow-[0_0_60px_rgba(0,0,0,0.65)] overflow-x-clip bg-white">
         {/* Live Vendor / Supabase Confirmation Popup Toast */}
         <AnimatePresence>
           {livePopup && (
-            <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[80] w-[calc(100%-32px)] max-w-[398px] rounded-2xl bg-[#06341A] border border-emerald-400/50 text-white px-4 py-3 shadow-2xl">
+            <div className="fixed top-safe-4 left-1/2 -translate-x-1/2 z-[80] w-[calc(100%-32px)] max-w-[398px] rounded-2xl bg-[#06341A] border border-emerald-400/50 text-white px-4 py-3 shadow-2xl">
               <p className="text-xs font-black text-[#4ADE80]">{livePopup.title}</p>
               <p className="text-[11px] font-semibold text-white/90 mt-0.5">{livePopup.subtitle}</p>
             </div>

@@ -543,8 +543,8 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
       className="min-h-dvh w-full bg-[#F7F9FB] text-slate-900 flex flex-col justify-between pb-6"
     >
       <div>
-        {/* Clean Full-Width Compact Hero Banner (Train Clearly Visible on Right) */}
-        <div className="relative w-full h-[182px] bg-white overflow-hidden">
+        {/* Clean Full-Width Adaptive Hero Banner */}
+        <div className="relative w-full h-[clamp(172px,23dvh,206px)] bg-white overflow-hidden">
           <img
             src="/assets/pnr-hero.jpg"
             alt="Train arriving at platform"
@@ -554,7 +554,7 @@ export const PnrEntryScreen: React.FC<PnrEntryScreenProps> = ({
           <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[#F7F9FB] to-transparent pointer-events-none" />
 
           {/* Top-right Account Avatar cleanly below Android status bar */}
-          <div className="relative z-10 flex items-center justify-end px-3.5 pt-3.5">
+          <div className="relative z-10 flex items-center justify-end px-3.5 pt-safe-3.5">
             <motion.button
               whileTap={{ scale: 0.94 }}
               onClick={onOpenAccount}

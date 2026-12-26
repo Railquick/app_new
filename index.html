@@ -17,6 +17,19 @@
     <script>
       document.addEventListener('gesturestart', function (e) { e.preventDefault(); }, { passive: false });
       document.addEventListener('gesturechange', function (e) { e.preventDefault(); }, { passive: false });
+      (function () {
+        try {
+          var isCapNative = Boolean(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+          if (!isCapNative && /Android/i.test(navigator.userAgent || '') && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+            var q = location.search || '';
+            var h = location.hash || '';
+            if (q.indexOf('code=') !== -1 || h.indexOf('access_token=') !== -1 || q.indexOf('error=') !== -1) {
+              var deepUrl = 'in.railquick.app://auth-callback' + q + h;
+              location.replace(deepUrl);
+            }
+          }
+        } catch (e) {}
+      })();
     </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -2379,8 +2379,8 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
             />
           )}
 
-          {/* Top Bar */}
-          <div className="relative z-20 px-4 pt-4 pb-1">
+          {/* Top Bar (Safe-Area Aware) */}
+          <div className="relative z-20 px-4 pt-safe-4 pb-1">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 whitespace-nowrap overflow-hidden h-[20px]">
@@ -3312,7 +3312,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
       {/* ---------------- ORDERS TAB CLEAN HEADER ---------------- */}
       {activeTab === 'orders' && (
         <div
-          className={`sticky top-0 z-30 px-4 py-4 border-b ${
+          className={`sticky top-0 z-30 px-4 pt-safe-4 pb-4 border-b ${
             isDark
               ? 'bg-[#0C0F14]/95 border-white/[0.06]'
               : 'bg-white/95 border-slate-200/80'
@@ -3343,7 +3343,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
       {/* ---------------- CATEGORIES TAB CLEAN HEADER ---------------- */}
       {activeTab === 'categories' && (
         <div
-          className={`sticky top-0 z-30 px-4 py-4 border-b ${
+          className={`sticky top-0 z-30 px-4 pt-safe-4 pb-4 border-b ${
             isDark
               ? 'bg-[#0C0F14]/95 border-white/[0.06]'
               : 'bg-white/95 border-slate-200/80'
@@ -5125,7 +5125,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: 24, opacity: 0 }}
               transition={{ type: 'spring', stiffness: 360, damping: 28 }}
-              style={{ bottom: `${navVisible ? 74 : 16}px` }}
+              style={{ bottom: `calc(var(--rq-safe-b) + ${navVisible ? 74 : 16}px)` }}
               className="fixed left-1/2 -translate-x-1/2 z-[35] w-[calc(100%-28px)] max-w-[388px] transition-[bottom] duration-200"
             >
               <button
@@ -5178,7 +5178,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
               exit={{ y: 24, opacity: 0, scale: 0.94 }}
               transition={{ type: 'spring', stiffness: 360, damping: 26 }}
               style={{
-                bottom: `${(navVisible ? 74 : 16) + (activeLiveOrder ? 64 : 0)}px`,
+                bottom: `calc(var(--rq-safe-b) + ${(navVisible ? 74 : 16) + (activeLiveOrder ? 64 : 0)}px)`,
               }}
               className="fixed left-1/2 -translate-x-1/2 z-[38] transition-[bottom] duration-200"
             >
@@ -5221,7 +5221,7 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
         <motion.div
           animate={{ y: navVisible ? 0 : 96, opacity: navVisible ? 1 : 0 }}
           transition={{ type: 'spring', stiffness: 360, damping: 30 }}
-          className="fixed bottom-2.5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-56px)] max-w-[306px]"
+          className="fixed bottom-safe-2.5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-56px)] max-w-[306px]"
         >
           <div
             className={`w-full rounded-full backdrop-blur-xl p-[4px] grid grid-cols-3 gap-0.5 relative border transition-colors ${
@@ -5440,12 +5440,12 @@ export const StoreHomeScreen: React.FC<StoreHomeScreenProps> = ({
             className="fixed inset-0 z-40 flex justify-center bg-black/40"
           >
             <div
-              className={`w-full max-w-[430px] h-dvh flex flex-col overflow-hidden ${
+              className={`w-full max-w-[440px] sm:max-w-[430px] h-dvh flex flex-col overflow-hidden ${
                 isDark ? 'bg-[#0C0F14] text-white' : 'bg-[#F6F8FA] text-[#0F172A]'
               }`}
             >
               <div
-                className={`px-3.5 py-3 border-b flex items-center gap-2 shrink-0 ${
+                className={`px-3.5 pt-safe-3 pb-3 border-b flex items-center gap-2 shrink-0 ${
                   isDark ? 'bg-[#121620] border-white/10' : 'bg-white border-slate-200'
                 }`}
               >

@@ -238,8 +238,8 @@ export const LoginScreen: React.FC = () => {
       transition={{ duration: 0.3 }}
       className="h-dvh max-h-dvh w-full bg-white flex flex-col justify-between overflow-hidden relative"
     >
-      {/* Top 3-Row Staggered Collage Marquee — auto-sizes to remaining viewport height with zero scroll */}
-      <div className="relative pt-3 pb-4 flex-1 min-h-0 flex flex-col justify-evenly gap-2.5 overflow-hidden bg-gradient-to-b from-[#F5F7F9] via-white to-white">
+      {/* Top 3-Row Staggered Collage Marquee — adapts safely to Android status bar & notch across screen heights */}
+      <div className="relative pt-safe-3 pb-4 flex-1 min-h-0 flex flex-col justify-evenly gap-[clamp(8px,1.4dvh,16px)] overflow-hidden bg-gradient-to-b from-[#F5F7F9] via-white to-white">
         <div className="pointer-events-none absolute inset-y-0 left-0 w-7 bg-gradient-to-r from-white/85 to-transparent z-10" />
         <div className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-white/85 to-transparent z-10" />
         <div className="pointer-events-none absolute inset-x-0 top-0 h-7 bg-gradient-to-b from-white/80 to-transparent z-10" />
@@ -270,13 +270,14 @@ export const LoginScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* Bottom Auth Sheet — always pinned 100% visible above the fold */}
+      {/* Bottom Auth Sheet — always pinned 100% visible above the fold with phone safe-area clearance */}
       <motion.div
         initial={{ y: 20, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-        className="relative z-20 shrink-0 -mt-3 bg-white rounded-t-[28px] px-5 pt-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-[0_-16px_42px_rgba(15,23,42,0.08)] border-t border-slate-100"
+        className="relative z-20 shrink-0 -mt-3 bg-white rounded-t-[30px] px-5 pt-3.5 pb-safe-5 shadow-[0_-16px_42px_rgba(15,23,42,0.08)] border-t border-slate-100"
       >
+        <div aria-hidden="true" className="w-10 h-1 rounded-full bg-slate-200 mx-auto mb-3" />
         <h1 className="text-center text-[clamp(18px,5vw,23px)] font-black tracking-[-0.03em] text-[#0E2925] leading-[1.15] whitespace-nowrap">
           Need Emergency? RailQuick it.
         </h1>

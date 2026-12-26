@@ -179,14 +179,14 @@ export const AccountSheet: React.FC<AccountSheetProps> = ({
             exit={{ y: 36, opacity: 0 }}
             transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-[430px] min-h-dvh overflow-y-auto overflow-x-clip flex flex-col justify-between ${
+            className={`w-full max-w-[440px] sm:max-w-[430px] min-h-dvh overflow-y-auto overflow-x-clip flex flex-col justify-between ${
               isDark ? 'bg-[#0C0F14] text-white' : 'bg-[#F3F5F7] text-[#0F172A]'
             }`}
           >
             <div>
-              {/* Blinkit / Bistro Clean Top Header (No Verified Badge) */}
+              {/* Blinkit / Bistro Clean Top Header (Safe-Area Aware) */}
               <div
-                className={`sticky top-0 z-10 px-4 py-4 border-b flex items-center justify-between ${
+                className={`sticky top-0 z-10 px-4 pt-safe-4 pb-4 border-b flex items-center justify-between ${
                   isDark
                     ? 'bg-[#131720]/95 border-white/[0.08]'
                     : 'bg-white/95 border-slate-200/80 shadow-[0_2px_10px_rgba(15,23,42,0.03)]'
@@ -1043,7 +1043,7 @@ export const AccountSheet: React.FC<AccountSheetProps> = ({
               )}
             </div>
 
-            <div className="p-3.5 pb-8 space-y-3">
+            <div className="p-3.5 pb-safe-6 space-y-3">
               {subView === 'main' && (
                 <button
                   onClick={() => setConfirmLogout(true)}

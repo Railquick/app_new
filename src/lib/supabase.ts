@@ -249,8 +249,8 @@ export async function signInWithGoogleOAuth() {
     }
   }
 
-  // 2) Pre-warmed Chrome Custom Tabs (native) or standard Web OAuth redirect
-  const redirectTo = native ? 'http://localhost:5173' : window.location.origin;
+  // 2) Deep-link directly back into native Android app (`in.railquick.app://auth-callback`) instead of local/web fallback
+  const redirectTo = native ? 'in.railquick.app://auth-callback' : window.location.origin;
 
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',

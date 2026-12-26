@@ -469,7 +469,7 @@ export const CartSheet: React.FC<CartSheetProps> = ({
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
             transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-            className={`w-full max-w-[430px] h-dvh flex flex-col justify-between overflow-y-auto overflow-x-clip ${
+            className={`w-full max-w-[440px] sm:max-w-[430px] h-dvh flex flex-col justify-between overflow-y-auto overflow-x-clip ${
               isDark ? 'bg-[#0D1016] text-white' : 'bg-[#F4F6F8] text-[#0F172A]'
             }`}
           >
@@ -508,7 +508,7 @@ export const CartSheet: React.FC<CartSheetProps> = ({
               />
             ) : placedOrder ? (
               <div
-                className={`min-h-dvh flex flex-col items-center justify-center p-6 text-center ${
+                className={`min-h-dvh flex flex-col items-center justify-center px-6 pt-safe-5 pb-safe-5 text-center ${
                   isDark
                     ? 'bg-gradient-to-b from-[#0C2616] via-[#0D1016] to-[#0D1016]'
                     : 'bg-gradient-to-b from-[#E3FCEB] via-[#F7FBF8] to-[#FFFFFF]'
@@ -555,7 +555,7 @@ export const CartSheet: React.FC<CartSheetProps> = ({
               <>
                 <div>
                   <div
-                    className={`sticky top-0 z-10 px-4 py-3.5 border-b flex items-center justify-between ${
+                    className={`sticky top-0 z-10 px-4 pt-safe-3.5 pb-3.5 border-b flex items-center justify-between ${
                       isDark
                         ? 'bg-[#0D1016]/95 border-white/[0.06]'
                         : 'bg-white/95 border-slate-200/70'
@@ -1098,7 +1098,7 @@ export const CartSheet: React.FC<CartSheetProps> = ({
                 {/* Pinned Bottom Seat Strip + COD Payment + Place Order */}
                 {items.length > 0 && (
                 <div
-                  className={`sticky bottom-0 border-t ${
+                  className={`sticky bottom-0 border-t pb-safe-2.5 ${
                     isDark ? 'bg-[#12161E] border-white/[0.08]' : 'bg-white border-slate-200'
                   }`}
                 >

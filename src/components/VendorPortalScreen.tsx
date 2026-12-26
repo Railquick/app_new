@@ -148,7 +148,7 @@ export const VendorPortalScreen: React.FC<VendorPortalScreenProps> = ({
 
   if (!verifiedPin) {
     return (
-      <div className="min-h-dvh bg-[#0B1218] text-white flex flex-col justify-between p-5">
+      <div className="min-h-dvh bg-[#0B1218] text-white flex flex-col justify-between px-5 pt-safe-5 pb-safe-5">
         <div className="flex items-center justify-between">
           <button
             type="button"
@@ -211,7 +211,7 @@ export const VendorPortalScreen: React.FC<VendorPortalScreenProps> = ({
   return (
     <div className="min-h-dvh bg-[#0B1218] text-white flex flex-col pb-10">
       {/* Header */}
-      <div className="sticky top-0 z-20 bg-[#0B1218]/95 backdrop-blur-md border-b border-white/10 px-4 py-3.5 flex items-center justify-between">
+      <div className="sticky top-0 z-20 bg-[#0B1218]/95 backdrop-blur-md border-b border-white/10 px-4 pt-safe-3.5 pb-3.5 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <button
             type="button"

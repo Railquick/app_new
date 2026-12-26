@@ -115,7 +115,7 @@ export const ComingSoonScreen: React.FC<ComingSoonScreenProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -16, scale: 0.94 }}
             transition={{ type: 'spring', stiffness: 420, damping: 24 }}
-            className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-[#0F172A] text-white px-4 py-1.5 rounded-full shadow-lg flex items-center gap-2 text-xs font-extrabold"
+            className="fixed top-safe-4 left-1/2 -translate-x-1/2 z-50 bg-[#0F172A] text-white px-4 py-1.5 rounded-full shadow-lg flex items-center gap-2 text-xs font-extrabold"
           >
             <span className="w-2 h-2 rounded-full bg-[#4ADE80]" />
             <span>You&apos;re in!</span>
@@ -123,8 +123,8 @@ export const ComingSoonScreen: React.FC<ComingSoonScreenProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Top Header with Clean Unstyled "Unserviceable area" Typography (No Change PNR pill; tap still opens selector sheet) */}
-      <div className="relative z-10 px-4 pt-3.5">
+      {/* Top Header with Clean Unstyled "Unserviceable area" Typography */}
+      <div className="relative z-10 px-4 pt-safe-3.5">
         <div className="flex items-start justify-between gap-2">
           <button
             type="button"
